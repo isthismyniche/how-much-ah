@@ -11,6 +11,9 @@ This app solves the pain of building spreadsheets every time friends go out. Upl
 Google Cloud Vision OCR: Upload a receipt photo and automatically extract items and prices
 Spatial Text Recognition: Custom logic matches items to prices using position-based detection
 AI Name Cleanup: Gemini (free tier) tidies up noisy OCR names (e.g. "[1] Salmon Steak -no sugar" -> "Salmon Steak") without ever touching the price; silently falls back to the raw OCR name if unavailable
+Non-Item Flagging: Gemini also flags OCR lines that are likely not real items (payment method, subtotal, table number, etc.) - shown as a dismissable "Flagged for review" highlight, never auto-removed
+Receipt Total Reconciliation: if OCR catches the receipt's own printed Total, and your itemized total disagrees once you hit "Next," you get a one-tap "continue anyway or review" prompt - never a blocker
+Auto-Detect Service Charge & GST: if OCR spots "Service Charge"/"GST" (with a percentage) on the receipt, those toggles switch on automatically with the detected rate
 Manual Entry Option: Skip OCR and enter items manually if preferred
 Multi-Receipt Support: Handle up to 3 receipts per session
 Flexible Item Assignment: Assign items to one or multiple people with automatic split calculation

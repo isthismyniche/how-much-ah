@@ -6,21 +6,27 @@ const TIMEOUT_MS = 6000;
 const MAX_ITEMS = 60;
 const MAX_NAME_LENGTH = 200;
 
-const buildPrompt = (names: string[]): string => {
-  return `You are cleaning up item names extracted via OCR from restaurant receipts, for a bill-splitting app. For each input name, return a short, human-friendly dish/item name as it would appear on a menu.
+interface CleanedEntry {
+  name: string;
+  notAnItem: boolean;
+}
 
-Rules:
-- Strip OCR noise: leading quantity numbers/brackets (e.g. "[1]", "2x"), stray price fragments, asterisks, trailing dashes/punctuation.
-- Strip order modifiers and notes that aren't part of the dish name (e.g. "no sugar", "no olives", "extra spicy", "less ice", "add-on").
-- Do NOT invent, merge, split, or guess items you can't identify - if a name is unclear, return your best-effort cleaned version of the same text rather than something unrelated.
-- Keep it short (a few words), in natural title case.
-- Return exactly ${names.length} items, in the same order as the input, as a JSON array of strings. No extra commentary.
+const buildPrompt = (names: string[]): string => {
+  return `You are cleaning up item lines extracted via OCR from restaurant receipts, for a bill-splitting app. Some lines are genuine purchased items (food/drink/merchandise); others are things OCR mistakenly picked up as if they were items - e.g. subtotal, service charge, tax/GST, payment method (Visa/Mastercard/NETS/PayNow), cash/change, table/order number, cashier/operator name, receipt metadata.
+
+For each input line, return an object with:
+- "name": a short, human-friendly cleaned name as it would appear on a menu. Strip OCR noise (leading quantity numbers/brackets, stray price fragments, asterisks, trailing punctuation) and order modifiers/notes ("no sugar", "extra spicy", "add-on"). If the line isn't a real item, still return your best-effort cleaned version of the text - never invent unrelated text.
+- "notAnItem": true only if you are fairly confident this line is NOT a purchased item (it's a payment/total/tax/metadata line instead). Default to false when unsure.
+
+Do NOT invent, merge, split, or guess items you can't identify.
+
+Return exactly ${names.length} objects, in the same order as the input, as a JSON array. No extra commentary.
 
 Input items:
 ${JSON.stringify(names)}`;
 };
 
-async function cleanWithGemini(names: string[], apiKey: string): Promise<string[]> {
+async function cleanWithGemini(names: string[], apiKey: string): Promise<CleanedEntry[]> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), TIMEOUT_MS);
 
@@ -33,7 +39,17 @@ async function cleanWithGemini(names: string[], apiKey: string): Promise<string[
         contents: [{ parts: [{ text: buildPrompt(names) }] }],
         generationConfig: {
           responseMimeType: 'application/json',
-          responseSchema: { type: 'ARRAY', items: { type: 'STRING' } },
+          responseSchema: {
+            type: 'ARRAY',
+            items: {
+              type: 'OBJECT',
+              properties: {
+                name: { type: 'STRING' },
+                notAnItem: { type: 'BOOLEAN' },
+              },
+              required: ['name', 'notAnItem'],
+            },
+          },
           temperature: 0.1,
         },
       }),
@@ -51,15 +67,25 @@ async function cleanWithGemini(names: string[], apiKey: string): Promise<string[
     }
 
     const cleaned = JSON.parse(text);
-    if (!Array.isArray(cleaned) || cleaned.length !== names.length || !cleaned.every((n: unknown) => typeof n === 'string' && n.trim().length > 0)) {
+    const isValidEntry = (entry: unknown): entry is CleanedEntry =>
+      typeof entry === 'object' &&
+      entry !== null &&
+      typeof (entry as CleanedEntry).name === 'string' &&
+      (entry as CleanedEntry).name.trim().length > 0 &&
+      typeof (entry as CleanedEntry).notAnItem === 'boolean';
+
+    if (!Array.isArray(cleaned) || cleaned.length !== names.length || !cleaned.every(isValidEntry)) {
       throw new Error('Gemini response shape mismatch');
     }
 
-    return cleaned.map((n: string) => n.trim());
+    return cleaned.map((entry: CleanedEntry) => ({ name: entry.name.trim(), notAnItem: entry.notAnItem }));
   } finally {
     clearTimeout(timeout);
   }
 }
+
+const passthroughResult = (names: string[]): CleanedEntry[] =>
+  names.map((name) => ({ name, notAnItem: false }));
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (req.method !== 'POST') {
@@ -74,12 +100,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
   if (names.length > MAX_ITEMS || names.some((n: string) => n.length > MAX_NAME_LENGTH)) {
     // Not worth the round trip / cost for an abnormally large payload - just pass through.
-    return res.status(200).json({ cleaned: names, source: 'passthrough' });
+    return res.status(200).json({ cleaned: passthroughResult(names), source: 'passthrough' });
   }
 
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
-    return res.status(200).json({ cleaned: names, source: 'not_configured' });
+    return res.status(200).json({ cleaned: passthroughResult(names), source: 'not_configured' });
   }
 
   try {
@@ -87,6 +113,6 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return res.status(200).json({ cleaned, source: 'gemini' });
   } catch (error) {
     console.error('Gemini cleanup failed, falling back to original names:', error);
-    return res.status(200).json({ cleaned: names, source: 'fallback' });
+    return res.status(200).json({ cleaned: passthroughResult(names), source: 'fallback' });
   }
 }

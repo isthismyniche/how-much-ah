@@ -119,6 +119,19 @@ export const tracking = {
     trackEvent('OCR', 'Names Cleaned', 'Gemini', itemCount);
   },
 
+  itemsFlaggedForReview: (itemCount: number) => {
+    trackEvent('OCR', 'Flagged For Review', 'Gemini', itemCount);
+  },
+
+  itemFlagDismissed: () => {
+    trackEvent('OCR', 'Flag Dismissed', 'User Confirmed Item');
+  },
+
+  // Receipt total reconciliation
+  reconciliationMismatchShown: () => {
+    trackEvent('OCR', 'Reconciliation Mismatch', 'Shown');
+  },
+
   // PayNow QR
   paynowQrGenerated: () => {
     trackEvent('PayNow', 'QR Generated', 'Download');

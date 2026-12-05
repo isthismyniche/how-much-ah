@@ -11,6 +11,7 @@ interface ReceiptItem {
   name: string;
   price: number;
   assignedTo: string[];
+  flaggedForReview?: boolean;
 }
 
 interface Person {
@@ -26,6 +27,7 @@ interface Receipt {
   gstEnabled: boolean;
   gstPercent: number;
   uploadedImage: string;
+  ocrDetectedTotal?: number;
 }
 
 export default function App() {
@@ -65,6 +67,7 @@ export default function App() {
   const [creditorPhones, setCreditorPhones] = useState<{ [name: string]: string }>({});
   const [qrGeneratingKey, setQrGeneratingKey] = useState<string | null>(null);
   const [showPaynowSection, setShowPaynowSection] = useState(false);
+  const [showReconcileModal, setShowReconcileModal] = useState(false);
 
   const setStepWithTracking = (newStep: number) => {
     setStep(newStep);
@@ -109,7 +112,12 @@ export default function App() {
     
     const excludeTerms = [
       'total', 'subtotal', 'tax', 'gst', 'service', 'charge',
-      'cash', 'change', 'payment', 'receipt', 'thank', 'survey', 'price'
+      'cash', 'change', 'payment', 'receipt', 'thank', 'survey', 'price',
+      'visa', 'mastercard', 'amex', 'nets', 'paynow', 'debit', 'cashback',
+      'rounding', 'discount', 'promo', 'member', 'loyalty', 'vat',
+      'svc chg', 'svc charge', 'cover charge', 'approval code', 'auth code',
+      'terminal', 'merchant', 'invoice no', 'ref no', 'table no', 'order no',
+      'cashier', 'operator'
     ];
     
     const shouldExclude = (text: string): boolean => {
@@ -220,9 +228,74 @@ export default function App() {
     return items;
   };
 
-  // Best-effort name cleanup via Gemini (e.g. "[1] Salmon Steak -no sugar" -> "Salmon Steak").
+  interface ReceiptMetadata {
+    total?: number;
+    serviceChargeDetected: boolean;
+    serviceChargePercent?: number;
+    gstDetected: boolean;
+    gstPercent?: number;
+  }
+
+  // Best-effort extraction of the receipt's own printed Total/Service Charge/GST,
+  // purely from keyword + regex matching on the raw OCR text (no LLM, no cost).
+  // Used only as a soft signal - a missed/garbled line just means we skip the check,
+  // never a wrong auto-correction of anything.
+  const parseReceiptMetadata = (text: string): ReceiptMetadata => {
+    const lines = text.split('\n').map(line => line.trim()).filter(line => line.length > 0);
+    const metadata: ReceiptMetadata = { serviceChargeDetected: false, gstDetected: false };
+
+    const extractPercent = (line: string): number | undefined => {
+      const match = line.match(/(\d{1,2}(?:\.\d{1,2})?)\s*%/);
+      return match ? parseFloat(match[1]) : undefined;
+    };
+
+    const findPriceNearLine = (index: number): number | undefined => {
+      const samLine = lines[index].match(/\$?\s*(\d{1,4}\.\d{2})\s*$/);
+      if (samLine) return parseFloat(samLine[1]);
+      for (let offset = 1; offset <= 2; offset++) {
+        const next = lines[index + offset];
+        const match = next?.match(/^\$?\s*(\d{1,4}\.\d{2})\s*$/);
+        if (match) return parseFloat(match[1]);
+      }
+      return undefined;
+    };
+
+    lines.forEach((line, index) => {
+      const lower = line.toLowerCase();
+
+      const isSubtotal = /sub\s*-?\s*total/.test(lower);
+      // Exclude "Total Qty" / "Total Items" etc - a count, not a currency total.
+      const isNonCurrencyTotal = /total\s*(qty|quantity|items?|pax|count)\b/.test(lower);
+      if (/\btotal\b/.test(lower) && !isSubtotal && !isNonCurrencyTotal) {
+        const price = findPriceNearLine(index);
+        if (price !== undefined) {
+          // Prefer the largest "total"-labeled value found - the grand total tends to be
+          // the biggest number, ahead of smaller lines like "total discount".
+          metadata.total = metadata.total !== undefined ? Math.max(metadata.total, price) : price;
+        }
+      }
+
+      if (/\bsvc\b|\bservice\s*charge\b|\bs\/c\b/.test(lower)) {
+        metadata.serviceChargeDetected = true;
+        const pct = extractPercent(line);
+        if (pct !== undefined) metadata.serviceChargePercent = pct;
+      }
+
+      if (/\bgst\b|\bvat\b|goods\s*and\s*services\s*tax/.test(lower)) {
+        metadata.gstDetected = true;
+        const pct = extractPercent(line);
+        if (pct !== undefined) metadata.gstPercent = pct;
+      }
+    });
+
+    return metadata;
+  };
+
+  // Best-effort name cleanup + non-item flagging via Gemini
+  // (e.g. "[1] Salmon Steak -no sugar" -> "Salmon Steak", "VISA ****1234" -> flagged).
   // Awaited before items are ever shown, so there's no pop/flash once the user sees them.
-  // Never touches price, and returns the original names unchanged on any failure.
+  // Never touches price and never removes an item - flags are just a hint shown in the UI,
+  // and dismissable there. Returns the original items unchanged on any failure.
   const cleanUpItemNames = async (items: ReceiptItem[]): Promise<ReceiptItem[]> => {
     try {
       const response = await fetch('/api/clean-items', {
@@ -238,7 +311,14 @@ export default function App() {
       }
 
       tracking.itemNamesCleaned(items.length);
-      return items.map((item, idx) => ({ ...item, name: data.cleaned[idx] }));
+      const flaggedCount = data.cleaned.filter((c: { notAnItem: boolean }) => c.notAnItem).length;
+      if (flaggedCount > 0) tracking.itemsFlaggedForReview(flaggedCount);
+
+      return items.map((item, idx) => ({
+        ...item,
+        name: data.cleaned[idx].name,
+        flaggedForReview: data.cleaned[idx].notAnItem,
+      }));
     } catch {
       return items;
     }
@@ -345,15 +425,24 @@ export default function App() {
       console.log('=== PARSED ITEMS ===');
       console.log(parsedItems);
       console.log('=== END PARSED ITEMS ===');
-  
+
+      const metadata = parseReceiptMetadata(extractedText);
+      const metadataUpdates: Partial<Receipt> = {
+        ocrDetectedTotal: metadata.total,
+        serviceChargeEnabled: metadata.serviceChargeDetected || currentReceipt.serviceChargeEnabled,
+        serviceChargePercent: metadata.serviceChargePercent ?? currentReceipt.serviceChargePercent,
+        gstEnabled: metadata.gstDetected || currentReceipt.gstEnabled,
+        gstPercent: metadata.gstPercent ?? currentReceipt.gstPercent,
+      };
+
       if (parsedItems.length === 0) {
         tracking.ocrFailed('No items found');
         setError('No items found. Add manually below.');
-        updateCurrentReceipt({ items: [] });
+        updateCurrentReceipt({ items: [], ...metadataUpdates });
       } else {
         tracking.ocrSuccess(parsedItems.length);
         const cleanedItems = await cleanUpItemNames(parsedItems);
-        updateCurrentReceipt({ items: cleanedItems });
+        updateCurrentReceipt({ items: cleanedItems, ...metadataUpdates });
       }
 
     } catch (err) {
@@ -430,8 +519,17 @@ export default function App() {
 
   const updateItem = (id: string, field: 'name' | 'price', value: string | number) => {
     updateCurrentReceipt({
-      items: currentReceipt.items.map(item => 
+      items: currentReceipt.items.map(item =>
         item.id === id ? { ...item, [field]: value } : item
+      )
+    });
+  };
+
+  const dismissItemFlag = (id: string) => {
+    tracking.itemFlagDismissed();
+    updateCurrentReceipt({
+      items: currentReceipt.items.map(item =>
+        item.id === id ? { ...item, flaggedForReview: false } : item
       )
     });
   };
@@ -480,6 +578,44 @@ export default function App() {
     }
     
     return total;
+  };
+
+  const proceedToPayerStep = () => {
+    if (currentReceiptIndex === 0) {
+      tracking.completedFirstReceipt();
+    }
+    updateCurrentReceipt({ payer: currentReceipt.payer });
+    setStepWithTracking(3);
+  };
+
+  // Soft, dismissable check: only fires if we actually detected a printed total on the
+  // receipt AND it disagrees with what the (possibly already-edited) items add up to.
+  // Never blocks - "Continue anyway" always works. Expected to legitimately mismatch
+  // before service charge/GST are toggled on, which is why this is a gate on Continue,
+  // not a constant banner.
+  const handleNextFromItems = () => {
+    if (people.length === 0) {
+      setError('Add at least one person');
+      return;
+    }
+    if (currentReceipt.items.length === 0) {
+      setError('Add at least one item');
+      return;
+    }
+    setError('');
+
+    const detected = currentReceipt.ocrDetectedTotal;
+    if (detected !== undefined) {
+      const calculated = calculateReceiptTotal(currentReceipt);
+      const mismatch = Math.abs(calculated - detected) > Math.max(0.05, detected * 0.01);
+      if (mismatch) {
+        tracking.reconciliationMismatchShown();
+        setShowReconcileModal(true);
+        return;
+      }
+    }
+
+    proceedToPayerStep();
   };
 
   const validateStep3 = (): boolean => {
@@ -875,6 +1011,7 @@ export default function App() {
                 setShowCopyConfirm(false);
                 setCreditorPhones({});
                 setShowPaynowSection(false);
+                setShowReconcileModal(false);
               }
             }}
           >
@@ -1024,41 +1161,61 @@ export default function App() {
                     </div>
                     <div className="space-y-2">
                       {currentReceipt.items.map(item => (
-                        <div key={item.id} className="flex gap-2 items-center">
-                          <input
-                            type="text"
-                            value={item.name}
-                            onChange={(e) => updateItem(item.id, 'name', e.target.value)}
-                            placeholder="Item name"
-                            className="flex-1 min-w-0 px-3 py-2 border rounded-lg focus:ring-2 focus:ring-gray-900"
-                          />
-                          <div className="flex items-center gap-1 flex-shrink-0">
-                            <span className="text-gray-600">$</span>
+                        <div
+                          key={item.id}
+                          className={item.flaggedForReview ? 'bg-amber-50 border border-amber-300 rounded-lg p-2' : ''}
+                        >
+                          {item.flaggedForReview && (
+                            <div className="flex items-center justify-between mb-1.5 px-1">
+                              <span className="text-xs text-amber-700 flex items-center gap-1">
+                                <AlertCircle className="w-3 h-3" />
+                                Flagged for review - might not be an item
+                              </span>
+                              <button
+                                onClick={() => dismissItemFlag(item.id)}
+                                className="text-amber-700 hover:text-amber-900 p-0.5"
+                                aria-label="This is a real item - dismiss flag"
+                              >
+                                <Check className="w-4 h-4" />
+                              </button>
+                            </div>
+                          )}
+                          <div className="flex gap-2 items-center">
                             <input
-                              type="number"
-                              value={item.price || ''}
-                              onChange={(e) => updateItem(item.id, 'price', parseFloat(e.target.value) || 0)}
-                              onBlur={(e) => {
-                                const val = parseFloat(e.target.value);
-                                if (!isNaN(val) && val > 0) {
-                                  updateItem(item.id, 'price', parseFloat(val.toFixed(2)));
-                                  e.target.value = val.toFixed(2);
-                                } else if (e.target.value === '' || val === 0) {
-                                  updateItem(item.id, 'price', 0);
-                                }
-                              }}
-                              placeholder="0.00"
-                              step="0.01"
-                              className="w-20 px-2 py-2 border rounded-lg focus:ring-2 focus:ring-gray-900"
+                              type="text"
+                              value={item.name}
+                              onChange={(e) => updateItem(item.id, 'name', e.target.value)}
+                              placeholder="Item name"
+                              className="flex-1 min-w-0 px-3 py-2 border rounded-lg focus:ring-2 focus:ring-gray-900"
                             />
+                            <div className="flex items-center gap-1 flex-shrink-0">
+                              <span className="text-gray-600">$</span>
+                              <input
+                                type="number"
+                                value={item.price || ''}
+                                onChange={(e) => updateItem(item.id, 'price', parseFloat(e.target.value) || 0)}
+                                onBlur={(e) => {
+                                  const val = parseFloat(e.target.value);
+                                  if (!isNaN(val) && val > 0) {
+                                    updateItem(item.id, 'price', parseFloat(val.toFixed(2)));
+                                    e.target.value = val.toFixed(2);
+                                  } else if (e.target.value === '' || val === 0) {
+                                    updateItem(item.id, 'price', 0);
+                                  }
+                                }}
+                                placeholder="0.00"
+                                step="0.01"
+                                className="w-20 px-2 py-2 border rounded-lg focus:ring-2 focus:ring-gray-900"
+                              />
+                            </div>
+                            <button
+                              onClick={() => deleteItem(item.id)}
+                              className="flex-shrink-0 p-2 text-red-600 hover:bg-red-50 rounded-lg transition"
+                              aria-label="Delete item"
+                            >
+                              <Trash2 className="w-5 h-5" />
+                            </button>
                           </div>
-                          <button
-                            onClick={() => deleteItem(item.id)}
-                            className="flex-shrink-0 p-2 text-red-600 hover:bg-red-50 rounded-lg transition"
-                            aria-label="Delete item"
-                          >
-                            <Trash2 className="w-5 h-5" />
-                          </button>
                         </div>
                       ))}
                     </div>
@@ -1186,25 +1343,7 @@ export default function App() {
                   </div>
 
                   <button
-                    onClick={() => {
-                      if (people.length === 0) {
-                        setError('Add at least one person');
-                        return;
-                      }
-                      if (currentReceipt.items.length === 0) {
-                        setError('Add at least one item');
-                        return;
-                      }
-                      setError('');
-                      
-                      // Track completion of first receipt
-                      if (currentReceiptIndex === 0) {
-                        tracking.completedFirstReceipt();
-                      }
-                      
-                      updateCurrentReceipt({ payer: currentReceipt.payer });
-                      setStepWithTracking(3);
-                    }}
+                    onClick={handleNextFromItems}
                     className="w-full px-6 py-3 bg-gray-900 text-white rounded-lg hover:bg-gray-800"
                   >
                     Next: Select Payer
@@ -1478,6 +1617,37 @@ export default function App() {
             </div>
           )}
         </div>
+
+        {showReconcileModal && (
+          <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
+            <div className="bg-white rounded-xl shadow-lg max-w-md w-full p-6">
+              <h3 className="text-lg font-semibold mb-2">Double-check your total</h3>
+              <p className="text-gray-600 mb-6">
+                Your items add up to <strong>${calculateReceiptTotal(currentReceipt).toFixed(2)}</strong>, but the
+                receipt shows <strong>${(currentReceipt.ocrDetectedTotal ?? 0).toFixed(2)}</strong>. If you haven't
+                turned on Service Charge or GST yet, that alone could explain the gap - otherwise an item may be
+                missing or mis-priced.
+              </p>
+              <div className="flex gap-3">
+                <button
+                  onClick={() => setShowReconcileModal(false)}
+                  className="flex-1 px-4 py-3 border rounded-lg hover:bg-gray-50"
+                >
+                  Review items
+                </button>
+                <button
+                  onClick={() => {
+                    setShowReconcileModal(false);
+                    proceedToPayerStep();
+                  }}
+                  className="flex-1 px-4 py-3 bg-gray-900 text-white rounded-lg hover:bg-gray-800"
+                >
+                  Continue anyway
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
         {showDonationModal && (
           <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
