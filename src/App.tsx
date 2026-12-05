@@ -68,6 +68,7 @@ export default function App() {
 
   const setStepWithTracking = (newStep: number) => {
     setStep(newStep);
+    window.scrollTo({ top: 0 });
     if (!stepsVisited.has(newStep)) {
       tracking.reachedStep(newStep);
       setStepsVisited(prev => new Set(prev).add(newStep));
@@ -826,11 +827,10 @@ export default function App() {
 
       if (navigator.canShare && navigator.canShare({ files: [file] })) {
         try {
-          await navigator.share({
-            files: [file],
-            title: `PayNow - Pay ${transfer.to}`,
-            text: `${transfer.from} owes ${transfer.to} $${transfer.amount.toFixed(2)} - scan to pay via PayNow`,
-          });
+          // Just the file - all context (recipient, amount, sender) is already on the image
+          // itself. Some share targets (e.g. Telegram) attach title/text as a visible caption,
+          // which we don't want to force on the user; they can add their own if they want.
+          await navigator.share({ files: [file] });
           tracking.paynowQrGenerated();
         } catch (shareErr) {
           // AbortError = user dismissed the share sheet - not a real failure.
