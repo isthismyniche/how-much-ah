@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Upload, ArrowLeft, Check, AlertCircle, Trash2, QrCode, Share2, ChevronDown } from 'lucide-react';
+import { Upload, ArrowLeft, Check, AlertCircle, Trash2, QrCode, Share2, ChevronDown, Download } from 'lucide-react';
 import imageCompression from 'browser-image-compression';
 import { useEffect } from 'react';
 import QRCode from 'qrcode';
@@ -66,6 +66,7 @@ export default function App() {
   const [showAboutModal, setShowAboutModal] = useState(false);
   const [creditorPhones, setCreditorPhones] = useState<{ [name: string]: string }>({});
   const [qrGeneratingKey, setQrGeneratingKey] = useState<string | null>(null);
+  const [savingAllQr, setSavingAllQr] = useState(false);
   const [showPaynowSection, setShowPaynowSection] = useState(false);
   const [showReconcileModal, setShowReconcileModal] = useState(false);
 
@@ -1011,6 +1012,60 @@ export default function App() {
     }
   };
 
+  // Shares every transfer that already has a valid phone number entered, in one go.
+  // On mobile, sharing multiple images via navigator.share() surfaces a "Save All" option
+  // in the native sheet, saving them all to Camera Roll in a single tap. Falls back to
+  // downloading each file individually where multi-file Web Share isn't supported.
+  const saveAllPayNowQr = async (transfers: { from: string; to: string; amount: number }[]) => {
+    const readyTransfers = transfers.filter(t => isValidSgMobile(creditorPhones[t.to] || ''));
+    if (readyTransfers.length === 0) {
+      setError('Enter at least one valid PayNow number above first');
+      return;
+    }
+
+    setSavingAllQr(true);
+    setError('');
+
+    try {
+      const files: File[] = [];
+      for (const transfer of readyTransfers) {
+        const mobile = normalizeSgMobile(creditorPhones[transfer.to] || '');
+        if (!mobile) continue;
+        const blob = await buildPayNowQrImage(transfer, mobile);
+        const filename = `paynow-${transfer.to}-${transfer.amount.toFixed(2)}.png`.replace(/\s+/g, '-');
+        files.push(new File([blob], filename, { type: 'image/png' }));
+      }
+
+      if (files.length === 0) throw new Error('No QR codes could be generated');
+
+      if (navigator.canShare && navigator.canShare({ files })) {
+        try {
+          await navigator.share({ files });
+          tracking.paynowQrGenerated();
+        } catch (shareErr) {
+          if (shareErr instanceof Error && shareErr.name !== 'AbortError') {
+            throw shareErr;
+          }
+        }
+      } else {
+        files.forEach((file) => {
+          const url = URL.createObjectURL(file);
+          const link = document.createElement('a');
+          link.href = url;
+          link.download = file.name;
+          link.click();
+          URL.revokeObjectURL(url);
+        });
+        tracking.paynowQrGenerated();
+      }
+    } catch (err) {
+      setError('Could not generate QR codes. Please try again.');
+      console.error('Save all PayNow QR failed:', err);
+    } finally {
+      setSavingAllQr(false);
+    }
+  };
+
   return (
     <div className="min-h-screen bg-gray-50 py-8 px-4">
       <div className="max-w-2xl mx-auto">
@@ -1555,6 +1610,7 @@ export default function App() {
                 }
 
                 const creditorNames = Array.from(new Set(transfers.map(t => t.to)));
+                const readyCount = transfers.filter(t => isValidSgMobile(creditorPhones[t.to] || '')).length;
 
                 return (
                   <div className="border-t pt-6 space-y-4">
@@ -1569,6 +1625,19 @@ export default function App() {
                         </p>
                       </div>
                       <ChevronDown className="w-5 h-5 text-gray-400 flex-shrink-0 mt-1 rotate-180 transition-transform" />
+                    </button>
+
+                    <button
+                      onClick={() => saveAllPayNowQr(transfers)}
+                      disabled={readyCount === 0 || savingAllQr}
+                      className="w-full px-4 py-2.5 border border-gray-300 rounded-lg hover:bg-gray-50 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2 text-sm font-medium text-gray-700"
+                    >
+                      <Download className="w-4 h-4" />
+                      {savingAllQr
+                        ? 'Preparing...'
+                        : readyCount > 0
+                          ? `Save all ${readyCount} QR${readyCount === 1 ? '' : 's'} to Camera Roll`
+                          : 'Enter a phone number below to save all'}
                     </button>
 
                     {creditorNames.map(creditorName => {
