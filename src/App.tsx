@@ -908,7 +908,7 @@ export default function App() {
 
     const composite = document.createElement('canvas');
     composite.width = 440;
-    composite.height = 540;
+    composite.height = 620;
     const ctx = composite.getContext('2d');
     if (!ctx) throw new Error('Canvas not supported');
 
@@ -916,22 +916,30 @@ export default function App() {
     ctx.fillRect(0, 0, composite.width, composite.height);
     ctx.textAlign = 'center';
 
+    // Payer's name is the most prominent line - so whoever this image is sent to can
+    // immediately recognise it's theirs, and the sender can tell images apart at a glance.
     ctx.fillStyle = '#111827';
-    ctx.font = 'bold 24px sans-serif';
-    ctx.fillText(`Pay ${transfer.to}`, composite.width / 2, 45);
+    ctx.font = 'bold 40px sans-serif';
+    ctx.fillText(transfer.from, composite.width / 2, 58);
 
-    ctx.font = 'bold 32px sans-serif';
-    ctx.fillText(`$${transfer.amount.toFixed(2)}`, composite.width / 2, 90);
-
-    ctx.drawImage(qrCanvas, (composite.width - 360) / 2, 115, 360, 360);
-
-    ctx.font = '16px sans-serif';
+    ctx.font = '22px sans-serif';
     ctx.fillStyle = '#374151';
-    ctx.fillText(`From: ${transfer.from}`, composite.width / 2, 505);
+    ctx.fillText(`Pay ${transfer.to}`, composite.width / 2, 95);
+
+    ctx.font = 'bold 34px sans-serif';
+    ctx.fillStyle = '#111827';
+    ctx.fillText(`$${transfer.amount.toFixed(2)}`, composite.width / 2, 138);
+
+    ctx.drawImage(qrCanvas, (composite.width - 360) / 2, 165, 360, 360);
+
+    ctx.font = '14px sans-serif';
+    ctx.fillStyle = '#6b7280';
+    ctx.fillText('Scan or upload to your banking app', composite.width / 2, 555);
 
     ctx.font = '12px sans-serif';
     ctx.fillStyle = '#9ca3af';
-    ctx.fillText('Scan with your banking app - PayNow', composite.width / 2, 525);
+    ctx.fillText('Generated with Pay How Much Ah', composite.width / 2, 585);
+    ctx.fillText('Try it out at pay-how-much-ah.vercel.app', composite.width / 2, 602);
 
     return new Promise((resolve, reject) => {
       composite.toBlob((blob) => {
@@ -1117,7 +1125,7 @@ export default function App() {
                 <div className="text-center py-12">
                   <div className="animate-spin w-12 h-12 border-4 border-gray-300 border-t-gray-900 rounded-full mx-auto mb-4"></div>
                   <p className="text-gray-600 font-medium">Reading receipt...</p>
-                  <p className="text-sm text-gray-500 mt-2">May take up to 15 seconds</p>
+                  <p className="text-sm text-gray-500 mt-2">May take up to 10 seconds</p>
                   {ocrProgress > 0 && (
                     <div className="mt-4 max-w-xs mx-auto">
                       <div className="w-full bg-gray-200 rounded-full h-2">
