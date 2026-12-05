@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Upload, ArrowLeft, Check, AlertCircle, Trash2, QrCode, Download } from 'lucide-react';
+import { Upload, ArrowLeft, Check, AlertCircle, Trash2, QrCode, Share2 } from 'lucide-react';
 import imageCompression from 'browser-image-compression';
 import { useEffect } from 'react';
 import QRCode from 'qrcode';
@@ -64,6 +64,7 @@ export default function App() {
   const [showAboutModal, setShowAboutModal] = useState(false);
   const [creditorPhones, setCreditorPhones] = useState<{ [name: string]: string }>({});
   const [qrGeneratingKey, setQrGeneratingKey] = useState<string | null>(null);
+  const [showPaynowSection, setShowPaynowSection] = useState(false);
 
   const setStepWithTracking = (newStep: number) => {
     setStep(newStep);
@@ -765,7 +766,56 @@ export default function App() {
     }
   };
 
-  const downloadPayNowQr = async (transfer: { from: string; to: string; amount: number }) => {
+  const buildPayNowQrImage = async (transfer: { from: string; to: string; amount: number }, mobile: string): Promise<Blob> => {
+    const payload = buildPayNowPayload({
+      mobile,
+      amount: transfer.amount,
+      recipientName: transfer.to,
+      reference: `From ${transfer.from}`,
+    });
+
+    const qrCanvas = document.createElement('canvas');
+    await QRCode.toCanvas(qrCanvas, payload, { width: 360, margin: 1 });
+
+    const composite = document.createElement('canvas');
+    composite.width = 440;
+    composite.height = 540;
+    const ctx = composite.getContext('2d');
+    if (!ctx) throw new Error('Canvas not supported');
+
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, composite.width, composite.height);
+    ctx.textAlign = 'center';
+
+    ctx.fillStyle = '#111827';
+    ctx.font = 'bold 24px sans-serif';
+    ctx.fillText(`Pay ${transfer.to}`, composite.width / 2, 45);
+
+    ctx.font = 'bold 32px sans-serif';
+    ctx.fillText(`$${transfer.amount.toFixed(2)}`, composite.width / 2, 90);
+
+    ctx.drawImage(qrCanvas, (composite.width - 360) / 2, 115, 360, 360);
+
+    ctx.font = '16px sans-serif';
+    ctx.fillStyle = '#374151';
+    ctx.fillText(`From: ${transfer.from}`, composite.width / 2, 505);
+
+    ctx.font = '12px sans-serif';
+    ctx.fillStyle = '#9ca3af';
+    ctx.fillText('Scan with your banking app - PayNow', composite.width / 2, 525);
+
+    return new Promise((resolve, reject) => {
+      composite.toBlob((blob) => {
+        if (blob) resolve(blob);
+        else reject(new Error('Could not create image'));
+      }, 'image/png');
+    });
+  };
+
+  // Prefers the native share sheet (lets the user save straight to Photos/Camera Roll,
+  // or send directly via Messages/WhatsApp) and falls back to a plain file download
+  // on browsers/desktops without Web Share file support.
+  const sharePayNowQr = async (transfer: { from: string; to: string; amount: number }) => {
     const rawPhone = creditorPhones[transfer.to] || '';
     const mobile = normalizeSgMobile(rawPhone);
     if (!mobile) {
@@ -778,50 +828,33 @@ export default function App() {
     setError('');
 
     try {
-      const payload = buildPayNowPayload({
-        mobile,
-        amount: transfer.amount,
-        recipientName: transfer.to,
-        reference: `From ${transfer.from}`,
-      });
+      const blob = await buildPayNowQrImage(transfer, mobile);
+      const filename = `paynow-${transfer.to}-${transfer.amount.toFixed(2)}.png`.replace(/\s+/g, '-');
+      const file = new File([blob], filename, { type: 'image/png' });
 
-      const qrCanvas = document.createElement('canvas');
-      await QRCode.toCanvas(qrCanvas, payload, { width: 360, margin: 1 });
-
-      const composite = document.createElement('canvas');
-      composite.width = 440;
-      composite.height = 540;
-      const ctx = composite.getContext('2d');
-      if (!ctx) throw new Error('Canvas not supported');
-
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, composite.width, composite.height);
-      ctx.textAlign = 'center';
-
-      ctx.fillStyle = '#111827';
-      ctx.font = 'bold 24px sans-serif';
-      ctx.fillText(`Pay ${transfer.to}`, composite.width / 2, 45);
-
-      ctx.font = 'bold 32px sans-serif';
-      ctx.fillText(`$${transfer.amount.toFixed(2)}`, composite.width / 2, 90);
-
-      ctx.drawImage(qrCanvas, (composite.width - 360) / 2, 115, 360, 360);
-
-      ctx.font = '16px sans-serif';
-      ctx.fillStyle = '#374151';
-      ctx.fillText(`From: ${transfer.from}`, composite.width / 2, 505);
-
-      ctx.font = '12px sans-serif';
-      ctx.fillStyle = '#9ca3af';
-      ctx.fillText('Scan with your banking app - PayNow', composite.width / 2, 525);
-
-      const dataUrl = composite.toDataURL('image/png');
-      const link = document.createElement('a');
-      link.href = dataUrl;
-      link.download = `paynow-${transfer.to}-${transfer.amount.toFixed(2)}.png`.replace(/\s+/g, '-');
-      link.click();
-
-      tracking.paynowQrGenerated();
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        try {
+          await navigator.share({
+            files: [file],
+            title: `PayNow - Pay ${transfer.to}`,
+            text: `${transfer.from} owes ${transfer.to} $${transfer.amount.toFixed(2)} - scan to pay via PayNow`,
+          });
+          tracking.paynowQrGenerated();
+        } catch (shareErr) {
+          // AbortError = user dismissed the share sheet - not a real failure.
+          if (shareErr instanceof Error && shareErr.name !== 'AbortError') {
+            throw shareErr;
+          }
+        }
+      } else {
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = filename;
+        link.click();
+        URL.revokeObjectURL(url);
+        tracking.paynowQrGenerated();
+      }
     } catch (err) {
       setError('Could not generate QR code. Please try again.');
       console.error('PayNow QR generation failed:', err);
@@ -849,6 +882,7 @@ export default function App() {
                 setError('');
                 setShowCopyConfirm(false);
                 setCreditorPhones({});
+                setShowPaynowSection(false);
               }
             }}
           >
@@ -1339,18 +1373,44 @@ export default function App() {
                 </label>
               </div>
 
+              <button
+                onClick={copyToClipboard}
+                className="w-full px-6 py-3 bg-gray-900 text-white rounded-lg hover:bg-gray-800 flex items-center justify-center gap-2"
+              >
+                {showCopyConfirm ? (
+                  <>
+                    <Check className="w-4 h-4" />
+                    Copied!
+                  </>
+                ) : (
+                  'Copy summary'
+                )}
+              </button>
+
               {(() => {
                 const transfers = calculateTransfers();
                 if (transfers.length === 0) return null;
+
+                if (!showPaynowSection) {
+                  return (
+                    <button
+                      onClick={() => setShowPaynowSection(true)}
+                      className="w-full px-6 py-3 border border-gray-300 rounded-lg hover:bg-gray-50 flex items-center justify-center gap-2 text-gray-700"
+                    >
+                      <QrCode className="w-4 h-4" />
+                      Send PayNow QR codes to settle up easily
+                    </button>
+                  );
+                }
 
                 const creditorNames = Array.from(new Set(transfers.map(t => t.to)));
 
                 return (
                   <div className="border-t pt-6 space-y-4">
                     <div>
-                      <h3 className="text-lg font-semibold">Settle Up with PayNow</h3>
+                      <h3 className="text-lg font-semibold">Send PayNow QR codes to settle up easily</h3>
                       <p className="text-sm text-gray-500 mt-1">
-                        Optional: generate a PayNow QR for each transfer above. Phone numbers stay in your browser - nothing is sent anywhere.
+                        Generate a PayNow QR for each transfer above, pre-filled with the exact amount. Phone numbers stay in your browser - nothing is sent anywhere.
                       </p>
                     </div>
 
@@ -1385,12 +1445,12 @@ export default function App() {
                                 <div key={transferKey} className="flex items-center justify-between gap-3 bg-gray-50 rounded-lg px-3 py-2">
                                   <span className="text-sm">{t.from} owes <strong>${t.amount.toFixed(2)}</strong></span>
                                   <button
-                                    onClick={() => downloadPayNowQr(t)}
+                                    onClick={() => sharePayNowQr(t)}
                                     disabled={!phoneValid || qrGeneratingKey === transferKey}
                                     className="px-3 py-1.5 text-sm bg-gray-900 text-white rounded-lg hover:bg-gray-800 disabled:bg-gray-300 disabled:cursor-not-allowed flex items-center gap-1.5 flex-shrink-0"
                                   >
-                                    <Download className="w-3.5 h-3.5" />
-                                    {qrGeneratingKey === transferKey ? 'Generating...' : 'Download QR'}
+                                    <Share2 className="w-3.5 h-3.5" />
+                                    {qrGeneratingKey === transferKey ? 'Generating...' : 'Share QR'}
                                   </button>
                                 </div>
                               );
@@ -1410,28 +1470,13 @@ export default function App() {
                 </div>
               )}
 
-              <div className="flex gap-3">
-                <button
-                  onClick={() => setStepWithTracking(4)}
-                  className="px-6 py-3 border rounded-lg hover:bg-gray-50 flex items-center gap-2"
-                >
-                  <ArrowLeft className="w-4 h-4" />
-                  Back
-                </button>
-                <button
-                  onClick={copyToClipboard}
-                  className="flex-1 px-6 py-3 bg-gray-900 text-white rounded-lg hover:bg-gray-800 flex items-center justify-center gap-2"
-                >
-                  {showCopyConfirm ? (
-                    <>
-                      <Check className="w-4 h-4" />
-                      Copied!
-                    </>
-                  ) : (
-                    'Copy summary'
-                  )}
-                </button>
-              </div>
+              <button
+                onClick={() => setStepWithTracking(4)}
+                className="px-6 py-3 border rounded-lg hover:bg-gray-50 flex items-center gap-2"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                Back
+              </button>
             </div>
           )}
         </div>
