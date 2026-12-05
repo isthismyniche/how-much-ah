@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Upload, ArrowLeft, Check, AlertCircle, Trash2, QrCode, Share2 } from 'lucide-react';
+import { Upload, ArrowLeft, Check, AlertCircle, Trash2, QrCode, Share2, ChevronDown } from 'lucide-react';
 import imageCompression from 'browser-image-compression';
 import { useEffect } from 'react';
 import QRCode from 'qrcode';
@@ -220,34 +220,26 @@ export default function App() {
   };
 
   // Best-effort name cleanup via Gemini (e.g. "[1] Salmon Steak -no sugar" -> "Salmon Steak").
-  // Fires after items are already shown, never blocks the OCR flow, and never touches price.
-  // Skips any item the user has already hand-edited by the time the response comes back.
-  const cleanUpItemNames = async (items: ReceiptItem[]) => {
+  // Awaited before items are ever shown, so there's no pop/flash once the user sees them.
+  // Never touches price, and returns the original names unchanged on any failure.
+  const cleanUpItemNames = async (items: ReceiptItem[]): Promise<ReceiptItem[]> => {
     try {
       const response = await fetch('/api/clean-items', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ names: items.map(i => i.name) }),
       });
-      if (!response.ok) return;
+      if (!response.ok) return items;
 
       const data = await response.json();
       if (data.source !== 'gemini' || !Array.isArray(data.cleaned) || data.cleaned.length !== items.length) {
-        return;
+        return items;
       }
 
       tracking.itemNamesCleaned(items.length);
-
-      setReceipts(prevReceipts => prevReceipts.map(receipt => ({
-        ...receipt,
-        items: receipt.items.map(item => {
-          const idx = items.findIndex(orig => orig.id === item.id);
-          if (idx === -1 || item.name !== items[idx].name) return item;
-          return { ...item, name: data.cleaned[idx] };
-        }),
-      })));
+      return items.map((item, idx) => ({ ...item, name: data.cleaned[idx] }));
     } catch {
-      // Silent, best-effort enhancement - keep the original OCR names.
+      return items;
     }
   };
 
@@ -359,8 +351,8 @@ export default function App() {
         updateCurrentReceipt({ items: [] });
       } else {
         tracking.ocrSuccess(parsedItems.length);
-        updateCurrentReceipt({ items: parsedItems });
-        cleanUpItemNames(parsedItems);
+        const cleanedItems = await cleanUpItemNames(parsedItems);
+        updateCurrentReceipt({ items: cleanedItems });
       }
 
     } catch (err) {
@@ -988,7 +980,7 @@ export default function App() {
                 <div className="text-center py-12">
                   <div className="animate-spin w-12 h-12 border-4 border-gray-300 border-t-gray-900 rounded-full mx-auto mb-4"></div>
                   <p className="text-gray-600 font-medium">Reading receipt...</p>
-                  <p className="text-sm text-gray-500 mt-2">May take up to 10 seconds</p>
+                  <p className="text-sm text-gray-500 mt-2">May take up to 15 seconds</p>
                   {ocrProgress > 0 && (
                     <div className="mt-4 max-w-xs mx-auto">
                       <div className="w-full bg-gray-200 rounded-full h-2">
@@ -1395,9 +1387,9 @@ export default function App() {
                   return (
                     <button
                       onClick={() => setShowPaynowSection(true)}
-                      className="w-full px-6 py-3 border border-gray-300 rounded-lg hover:bg-gray-50 flex items-center justify-center gap-2 text-gray-700"
+                      className="w-full px-6 py-4 bg-emerald-50 border-2 border-emerald-500 text-emerald-700 rounded-lg hover:bg-emerald-100 transition flex items-center justify-center gap-2 font-semibold"
                     >
-                      <QrCode className="w-4 h-4" />
+                      <QrCode className="w-5 h-5" />
                       Send PayNow QR codes to settle up easily
                     </button>
                   );
@@ -1407,12 +1399,18 @@ export default function App() {
 
                 return (
                   <div className="border-t pt-6 space-y-4">
-                    <div>
-                      <h3 className="text-lg font-semibold">Send PayNow QR codes to settle up easily</h3>
-                      <p className="text-sm text-gray-500 mt-1">
-                        Generate a PayNow QR for each transfer above, pre-filled with the exact amount. Phone numbers stay in your browser - nothing is sent anywhere.
-                      </p>
-                    </div>
+                    <button
+                      onClick={() => setShowPaynowSection(false)}
+                      className="w-full flex items-start justify-between gap-2 text-left"
+                    >
+                      <div>
+                        <h3 className="text-lg font-semibold">Send PayNow QR codes to settle up easily</h3>
+                        <p className="text-sm text-gray-500 mt-1">
+                          Generate a PayNow QR for each transfer above, pre-filled with the exact amount. Phone numbers stay in your browser - nothing is sent anywhere.
+                        </p>
+                      </div>
+                      <ChevronDown className="w-5 h-5 text-gray-400 flex-shrink-0 mt-1 rotate-180 transition-transform" />
+                    </button>
 
                     {creditorNames.map(creditorName => {
                       const creditorTransfers = transfers.filter(t => t.to === creditorName);
