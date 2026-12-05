@@ -10,11 +10,13 @@ This app solves the pain of building spreadsheets every time friends go out. Upl
 
 Google Cloud Vision OCR: Upload a receipt photo and automatically extract items and prices
 Spatial Text Recognition: Custom logic matches items to prices using position-based detection
+AI Name Cleanup: Gemini (free tier) tidies up noisy OCR names (e.g. "[1] Salmon Steak -no sugar" -> "Salmon Steak") without ever touching the price; silently falls back to the raw OCR name if unavailable
 Manual Entry Option: Skip OCR and enter items manually if preferred
 Multi-Receipt Support: Handle up to 3 receipts per session
 Flexible Item Assignment: Assign items to one or multiple people with automatic split calculation
 Service Charge & GST: Configure and apply percentage-based charges with accurate calculations
 Copy-Paste Summary: WhatsApp-ready format with payment breakdown
+PayNow QR Codes: Generate a downloadable PayNow QR for each transfer on the summary screen, pre-filled with the exact amount and recipient - entirely client-side, phone numbers never leave the browser
 
 💡 Smart Features
 
@@ -40,11 +42,13 @@ Tailwind CSS for styling
 Vite for build tooling
 Lucide React for icons
 browser-image-compression for image optimization
+qrcode for client-side PayNow QR generation
 
 Backend
 
 Vercel Serverless Functions
 Google Cloud Vision API for OCR
+Gemini API (free tier) for item name cleanup
 Stripe for payment processing
 
 Analytics
@@ -82,6 +86,9 @@ Create a .env.local file:
 env# Google Cloud Vision (required)
 GOOGLE_VISION_CREDENTIALS={"type":"service_account",...}
 
+# Gemini item-name cleanup (optional - app falls back to raw OCR names if unset)
+GEMINI_API_KEY=...
+
 # Stripe (optional, for donations)
 STRIPE_SECRET_KEY=sk_test_...
 
@@ -110,12 +117,15 @@ The app will be available at `http://localhost:3000`
 pay-how-much-ah/
 ├── api/
 │   ├── ocr.ts                      # OCR endpoint (Google Vision + fallback)
+│   ├── clean-items.ts              # Gemini item-name cleanup (free tier, with fallback)
 │   └── create-donation-session.ts  # Stripe donation handler
 ├── src/
 │   ├── App.tsx                     # Main application component
 │   ├── analytics.ts                # GA4 tracking configuration
 │   ├── main.tsx                    # React entry point
-│   └── index.css                   # Global styles with Tailwind
+│   ├── index.css                   # Global styles with Tailwind
+│   └── lib/
+│       └── paynow.ts               # PayNow QR payload builder (EMVCo format) + validation
 ├── public/
 ├── index.html
 ├── package.json
@@ -156,6 +166,7 @@ Option to add another receipt (up to 3 total)
 View payment summary showing who owes whom
 See detailed breakdown of each person's items (optional)
 Copy to clipboard for easy sharing via WhatsApp
+Optionally enter each creditor's PayNow mobile number to download a QR code per transfer, pre-filled with the exact amount owed
 Support the project via donation button
 
 
@@ -166,11 +177,16 @@ Superior accuracy compared to free OCR services
 1,000 free requests/month (sufficient for personal use)
 Better handling of various receipt formats and lighting conditions
 
-Why Not Use LLMs?
+Why Not Use a Vision LLM for the Whole Pipeline?
 
-LLMs (like GPT-4 Vision) would be more accurate at understanding context
-But they're expensive (~$0.01+ per image)
-Current solution keeps the app free for all users
+A vision LLM (e.g. GPT-4 Vision) reading the receipt image directly would be more accurate at understanding context
+But vision calls are more expensive per image than a text-only call, and still cost real money at any scale
+Instead, Google Vision OCR + spatial matching still does the extraction (unchanged, still free), and a single
+cheap text-only call to Gemini's free tier (gemini-2.5-flash-lite) just cleans up the item *names* afterward -
+it never re-derives the price, so it can't introduce a pricing error, and it silently falls back to the raw
+OCR name if the call fails or the free quota is exhausted on a given day
+Since there's no login system, this free quota is a single shared budget across every user of the app (same
+as the existing 1,000/month Vision OCR limit), not a per-user allowance
 
 Spatial Matching Algorithm
 
@@ -178,6 +194,17 @@ Uses bounding box coordinates (X, Y positions) to match items with prices
 Groups words into lines based on Y-coordinate tolerance
 Sorts words left-to-right within each line
 Handles slightly tilted receipts (up to ~10 degrees)
+
+PayNow QR Codes
+
+Built from the public EMVCo "Merchant Presented QR" spec that PayNow is based on (no official PayNow/MAS
+library exists for this - the format has been reverse-engineered and published by the community)
+Generated entirely client-side (payload + CRC16 checksum + QR render via the `qrcode` package) - no backend
+call, no API cost, and the phone number you enter never leaves your browser
+Each transfer gets its own QR with a fixed (non-editable) amount, so scanning it in a banking app pre-fills
+both the recipient and the exact amount owed
+Not an officially endorsed PayNow integration - same reverse-engineered pattern several existing open-source
+personal bill-splitting tools already use
 
 
 📊 Analytics Events Tracked
@@ -188,6 +215,8 @@ Receipt count distribution (1, 2, or 3 receipts)
 First receipt method (OCR vs manual)
 Item management actions
 Summary generation and copying
+Item name cleanup via Gemini
+PayNow QR generation
 Donation interactions
 
 

@@ -1,8 +1,10 @@
 import React, { useState } from 'react';
-import { Upload, ArrowLeft, Check, AlertCircle, Trash2 } from 'lucide-react';
+import { Upload, ArrowLeft, Check, AlertCircle, Trash2, QrCode, Download } from 'lucide-react';
 import imageCompression from 'browser-image-compression';
 import { useEffect } from 'react';
+import QRCode from 'qrcode';
 import { initGA, tracking } from './analytics';
+import { buildPayNowPayload, isValidSgMobile, normalizeSgMobile } from './lib/paynow';
 
 interface ReceiptItem {
   id: string;
@@ -60,6 +62,8 @@ export default function App() {
   const [donationAmount, setDonationAmount] = useState(6);
   const [donationLoading, setDonationLoading] = useState(false);
   const [showAboutModal, setShowAboutModal] = useState(false);
+  const [creditorPhones, setCreditorPhones] = useState<{ [name: string]: string }>({});
+  const [qrGeneratingKey, setQrGeneratingKey] = useState<string | null>(null);
 
   const setStepWithTracking = (newStep: number) => {
     setStep(newStep);
@@ -214,6 +218,38 @@ export default function App() {
     return items;
   };
 
+  // Best-effort name cleanup via Gemini (e.g. "[1] Salmon Steak -no sugar" -> "Salmon Steak").
+  // Fires after items are already shown, never blocks the OCR flow, and never touches price.
+  // Skips any item the user has already hand-edited by the time the response comes back.
+  const cleanUpItemNames = async (items: ReceiptItem[]) => {
+    try {
+      const response = await fetch('/api/clean-items', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ names: items.map(i => i.name) }),
+      });
+      if (!response.ok) return;
+
+      const data = await response.json();
+      if (data.source !== 'gemini' || !Array.isArray(data.cleaned) || data.cleaned.length !== items.length) {
+        return;
+      }
+
+      tracking.itemNamesCleaned(items.length);
+
+      setReceipts(prevReceipts => prevReceipts.map(receipt => ({
+        ...receipt,
+        items: receipt.items.map(item => {
+          const idx = items.findIndex(orig => orig.id === item.id);
+          if (idx === -1 || item.name !== items[idx].name) return item;
+          return { ...item, name: data.cleaned[idx] };
+        }),
+      })));
+    } catch {
+      // Silent, best-effort enhancement - keep the original OCR names.
+    }
+  };
+
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -323,8 +359,9 @@ export default function App() {
       } else {
         tracking.ocrSuccess(parsedItems.length);
         updateCurrentReceipt({ items: parsedItems });
+        cleanUpItemNames(parsedItems);
       }
-      
+
     } catch (err) {
       const errorMsg = err instanceof Error ? err.message : 'Unknown error';
       tracking.ocrFailed(errorMsg);
@@ -357,9 +394,22 @@ export default function App() {
       setError('Cannot remove original party members');
       return;
     }
-    
+
+    const affectedReceipts = receipts
+      .map((receipt, idx) => ({ idx, receipt }))
+      .filter(({ idx, receipt }) =>
+        idx !== currentReceiptIndex &&
+        (receipt.payer === name || receipt.items.some(item => item.assignedTo.includes(name)))
+      )
+      .map(({ idx }) => idx + 1);
+
+    if (affectedReceipts.length > 0) {
+      setError(`Cannot remove ${name} - already assigned items or set as payer in Receipt ${affectedReceipts.join(', ')}. Unassign them there first.`);
+      return;
+    }
+
     setPeople(people.filter(p => p.name !== name));
-    
+
     const newReceipts = receipts.map(receipt => ({
       ...receipt,
       items: receipt.items.map(item => ({
@@ -369,6 +419,7 @@ export default function App() {
       payer: receipt.payer === name ? '' : receipt.payer
     }));
     setReceipts(newReceipts);
+    setError('');
   };
 
   const addItem = () => {
@@ -480,7 +531,8 @@ export default function App() {
     setError('');
   };
 
-  const generateSummaryText = (withBreakdown: boolean = true): string => {
+  // Shared by the text summary and the PayNow QR section, so both always agree on who owes whom.
+  const calculateTransfers = (): { from: string; to: string; amount: number }[] => {
     const personConsumption: { [name: string]: number } = {};
     people.forEach(person => {
       personConsumption[person.name] = 0;
@@ -508,8 +560,8 @@ export default function App() {
         }
 
         if (receipt.gstEnabled) {
-          const scAmount = receipt.serviceChargeEnabled 
-            ? personSubtotal * (receipt.serviceChargePercent / 100) 
+          const scAmount = receipt.serviceChargeEnabled
+            ? personSubtotal * (receipt.serviceChargePercent / 100)
             : 0;
           personConsumption[person.name] += (personSubtotal + scAmount) * (receipt.gstPercent / 100);
         }
@@ -535,19 +587,19 @@ export default function App() {
     const creditors = people.filter(p => netPositions[p.name] > 0.01)
       .map(p => ({ name: p.name, amount: netPositions[p.name] }))
       .sort((a, b) => b.amount - a.amount);
-    
+
     const debtors = people.filter(p => netPositions[p.name] < -0.01)
       .map(p => ({ name: p.name, amount: -netPositions[p.name] }))
       .sort((a, b) => b.amount - a.amount);
 
     const transfers: { from: string; to: string; amount: number }[] = [];
-    
+
     const creditorsCopy = creditors.map(c => ({ ...c }));
     const debtorsCopy = debtors.map(d => ({ ...d }));
 
     debtorsCopy.forEach(debtor => {
       let remaining = debtor.amount;
-      
+
       for (const creditor of creditorsCopy) {
         if (remaining < 0.01) break;
         if (creditor.amount < 0.01) continue;
@@ -563,6 +615,23 @@ export default function App() {
         creditor.amount -= transferAmount;
       }
     });
+
+    return transfers;
+  };
+
+  const generateSummaryText = (withBreakdown: boolean = true): string => {
+    const personPaid: { [name: string]: number } = {};
+    people.forEach(person => {
+      personPaid[person.name] = 0;
+    });
+
+    receipts.forEach(receipt => {
+      if (receipt.payer) {
+        personPaid[receipt.payer] += calculateReceiptTotal(receipt);
+      }
+    });
+
+    const transfers = calculateTransfers();
 
     let summary = '💰 Payment Summary:\n';
     
@@ -696,6 +765,71 @@ export default function App() {
     }
   };
 
+  const downloadPayNowQr = async (transfer: { from: string; to: string; amount: number }) => {
+    const rawPhone = creditorPhones[transfer.to] || '';
+    const mobile = normalizeSgMobile(rawPhone);
+    if (!mobile) {
+      setError(`Enter a valid Singapore mobile number for ${transfer.to}`);
+      return;
+    }
+
+    const transferKey = `${transfer.from}-${transfer.to}`;
+    setQrGeneratingKey(transferKey);
+    setError('');
+
+    try {
+      const payload = buildPayNowPayload({
+        mobile,
+        amount: transfer.amount,
+        recipientName: transfer.to,
+        reference: `From ${transfer.from}`,
+      });
+
+      const qrCanvas = document.createElement('canvas');
+      await QRCode.toCanvas(qrCanvas, payload, { width: 360, margin: 1 });
+
+      const composite = document.createElement('canvas');
+      composite.width = 440;
+      composite.height = 540;
+      const ctx = composite.getContext('2d');
+      if (!ctx) throw new Error('Canvas not supported');
+
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, composite.width, composite.height);
+      ctx.textAlign = 'center';
+
+      ctx.fillStyle = '#111827';
+      ctx.font = 'bold 24px sans-serif';
+      ctx.fillText(`Pay ${transfer.to}`, composite.width / 2, 45);
+
+      ctx.font = 'bold 32px sans-serif';
+      ctx.fillText(`$${transfer.amount.toFixed(2)}`, composite.width / 2, 90);
+
+      ctx.drawImage(qrCanvas, (composite.width - 360) / 2, 115, 360, 360);
+
+      ctx.font = '16px sans-serif';
+      ctx.fillStyle = '#374151';
+      ctx.fillText(`From: ${transfer.from}`, composite.width / 2, 505);
+
+      ctx.font = '12px sans-serif';
+      ctx.fillStyle = '#9ca3af';
+      ctx.fillText('Scan with your banking app - PayNow', composite.width / 2, 525);
+
+      const dataUrl = composite.toDataURL('image/png');
+      const link = document.createElement('a');
+      link.href = dataUrl;
+      link.download = `paynow-${transfer.to}-${transfer.amount.toFixed(2)}.png`.replace(/\s+/g, '-');
+      link.click();
+
+      tracking.paynowQrGenerated();
+    } catch (err) {
+      setError('Could not generate QR code. Please try again.');
+      console.error('PayNow QR generation failed:', err);
+    } finally {
+      setQrGeneratingKey(null);
+    }
+  };
+
   return (
     <div className="min-h-screen bg-gray-50 py-8 px-4">
       <div className="max-w-2xl mx-auto">
@@ -714,6 +848,7 @@ export default function App() {
                 setOcrProgress(0);
                 setError('');
                 setShowCopyConfirm(false);
+                setCreditorPhones({});
               }
             }}
           >
@@ -1203,6 +1338,78 @@ export default function App() {
                   Include detailed breakdown by receipt
                 </label>
               </div>
+
+              {(() => {
+                const transfers = calculateTransfers();
+                if (transfers.length === 0) return null;
+
+                const creditorNames = Array.from(new Set(transfers.map(t => t.to)));
+
+                return (
+                  <div className="border-t pt-6 space-y-4">
+                    <div>
+                      <h3 className="text-lg font-semibold">Settle Up with PayNow</h3>
+                      <p className="text-sm text-gray-500 mt-1">
+                        Optional: generate a PayNow QR for each transfer above. Phone numbers stay in your browser - nothing is sent anywhere.
+                      </p>
+                    </div>
+
+                    {creditorNames.map(creditorName => {
+                      const creditorTransfers = transfers.filter(t => t.to === creditorName);
+                      const phone = creditorPhones[creditorName] || '';
+                      const phoneValid = isValidSgMobile(phone);
+
+                      return (
+                        <div key={creditorName} className="border rounded-lg p-4 space-y-3">
+                          <div className="flex items-center gap-2">
+                            <QrCode className="w-4 h-4 text-gray-500 flex-shrink-0" />
+                            <span className="font-medium">{creditorName}'s PayNow number</span>
+                          </div>
+                          <input
+                            type="tel"
+                            value={phone}
+                            onChange={(e) => setCreditorPhones(prev => ({ ...prev, [creditorName]: e.target.value }))}
+                            placeholder="9XXX XXXX"
+                            className={`w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-gray-900 ${
+                              phone && !phoneValid ? 'border-red-400' : ''
+                            }`}
+                          />
+                          {phone && !phoneValid && (
+                            <p className="text-xs text-red-600">Enter a valid 8-digit SG mobile number (starts with 8 or 9)</p>
+                          )}
+
+                          <div className="space-y-2">
+                            {creditorTransfers.map(t => {
+                              const transferKey = `${t.from}-${t.to}`;
+                              return (
+                                <div key={transferKey} className="flex items-center justify-between gap-3 bg-gray-50 rounded-lg px-3 py-2">
+                                  <span className="text-sm">{t.from} owes <strong>${t.amount.toFixed(2)}</strong></span>
+                                  <button
+                                    onClick={() => downloadPayNowQr(t)}
+                                    disabled={!phoneValid || qrGeneratingKey === transferKey}
+                                    className="px-3 py-1.5 text-sm bg-gray-900 text-white rounded-lg hover:bg-gray-800 disabled:bg-gray-300 disabled:cursor-not-allowed flex items-center gap-1.5 flex-shrink-0"
+                                  >
+                                    <Download className="w-3.5 h-3.5" />
+                                    {qrGeneratingKey === transferKey ? 'Generating...' : 'Download QR'}
+                                  </button>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
+
+              {error && (
+                <div className="p-3 bg-red-50 text-red-700 rounded-lg flex items-center gap-2">
+                  <AlertCircle className="w-5 h-5" />
+                  <span className="text-sm">{error}</span>
+                </div>
+              )}
+
               <div className="flex gap-3">
                 <button
                   onClick={() => setStepWithTracking(4)}

@@ -112,7 +112,17 @@ export const tracking = {
 
   completedFirstReceipt: () => {
     trackEvent('Receipt Progress', 'Completed Receipt 1', 'First Receipt');
-  }
+  },
+
+  // Item name cleanup (Gemini)
+  itemNamesCleaned: (itemCount: number) => {
+    trackEvent('OCR', 'Names Cleaned', 'Gemini', itemCount);
+  },
+
+  // PayNow QR
+  paynowQrGenerated: () => {
+    trackEvent('PayNow', 'QR Generated', 'Download');
+  },
 
 };
 
