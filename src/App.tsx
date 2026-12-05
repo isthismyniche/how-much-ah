@@ -306,18 +306,30 @@ export default function App() {
       if (!response.ok) return items;
 
       const data = await response.json();
-      if (data.source !== 'gemini' || !Array.isArray(data.cleaned) || data.cleaned.length !== items.length) {
-        return items;
-      }
+      const cleaned = data.cleaned;
+      const isValidShape =
+        data.source === 'gemini' &&
+        Array.isArray(cleaned) &&
+        cleaned.length === items.length &&
+        cleaned.every((c: unknown) =>
+          typeof c === 'object' && c !== null &&
+          typeof (c as { name?: unknown }).name === 'string' &&
+          typeof (c as { notAnItem?: unknown }).notAnItem === 'boolean'
+        );
+
+      // Guards against a stale cached client talking to a newer/older API shape (or vice
+      // versa) - if the response doesn't look exactly as expected, keep the original names
+      // rather than risk corrupting them.
+      if (!isValidShape) return items;
 
       tracking.itemNamesCleaned(items.length);
-      const flaggedCount = data.cleaned.filter((c: { notAnItem: boolean }) => c.notAnItem).length;
+      const flaggedCount = cleaned.filter((c: { notAnItem: boolean }) => c.notAnItem).length;
       if (flaggedCount > 0) tracking.itemsFlaggedForReview(flaggedCount);
 
       return items.map((item, idx) => ({
         ...item,
-        name: data.cleaned[idx].name,
-        flaggedForReview: data.cleaned[idx].notAnItem,
+        name: cleaned[idx].name,
+        flaggedForReview: cleaned[idx].notAnItem,
       }));
     } catch {
       return items;
