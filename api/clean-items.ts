@@ -40,7 +40,8 @@ async function cleanWithGemini(names: string[], apiKey: string): Promise<string[
     });
 
     if (!response.ok) {
-      throw new Error(`Gemini API error: ${response.status}`);
+      const bodyText = await response.text().catch(() => '');
+      throw new Error(`Gemini API error: ${response.status} - ${bodyText.slice(0, 500)}`);
     }
 
     const data = await response.json();
