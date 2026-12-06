@@ -65,24 +65,62 @@ async function tryGoogleVision(imageData: string, debug?: boolean) {
     };
   });
 
-  // Column-aware line reconstruction (2026-12-06). The previous version ran every word
-  // (text and numbers alike) through one flat, growing-range Y-tolerance merge. That breaks
-  // on receipts with wrapped, multi-line item descriptions next to a right-aligned price
-  // column (see tests/fixtures/receipts/home-singapore): ordinary per-word coordinate noise
-  // on a price token is sometimes just large enough to cross into the row ABOVE instead of
-  // its own row, especially when that row above is a tightly-spaced wrapped continuation
-  // line. Root-caused via tests/fixtures/receipts/home-singapore/compressed-input.jpg:
-  // a price token measurably closer (by Y) to the wrong row's text than its own.
+  // Line reconstruction (2026-12-06, revised). First attempt: treat every decimal-money-
+  // shaped token as an equally valid "this closes an item" signal, reattaching each one
+  // independently to its nearest text line by Y-distance. That fixed the immediate bug
+  // (home-singapore's amount column drifting into the wrong row) but left a real gap: on a
+  // receipt with BOTH a unit-price and an amount column, each is price-shaped, so each
+  // independently searches for its own nearest line - if the row's own description text
+  // happens to split into two fragments (a separate, still-open issue), the unit price and
+  // the amount can each "win" a DIFFERENT fragment, producing two bogus items instead of
+  // one correct one.
   //
-  // Fix: build line "skeletons" from non-price text only (its own Y-jitter is what the
-  // original tolerance-based grouping handles fine), then attach each price-shaped token to
-  // whichever skeleton line's mean Y is NEAREST - not just "within tolerance" of a
-  // continuously-growing range - so a price can't drift into an adjacent row merely because
-  // the current row's bounds happened to grow close enough to reach it.
+  // Fix: only one column should ever act as a closing signal. Cluster price-shaped tokens by
+  // X-position to find the receipt's numeric columns; the RIGHTMOST one is the amount column
+  // (receipts right-align the final/total figure) - only its tokens get nearest-line
+  // reattachment. Tokens in any other numeric column (unit price, a decimal-formatted
+  // quantity) are demoted to ordinary skeleton text: they can still end up placed somewhere
+  // via the plain Y-tolerance merge below, but they can no longer independently search for
+  // and claim a line, so at most one token per row can ever close an item.
   const isPriceShaped = (text: string): boolean => /^\$?\d{1,4}\.\d{2}$/.test(text);
+  const allPriceShapedWords = wordObjects.filter(w => isPriceShaped(w.text));
 
-  const skeletonWords = wordObjects.filter(w => !isPriceShaped(w.text));
-  const priceWords = wordObjects.filter(w => isPriceShaped(w.text));
+  interface PriceColumn {
+    tokens: Word[];
+    avgX: number;
+  }
+
+  const clusterByX = (tokens: Word[], bandWidth: number): PriceColumn[] => {
+    const sorted = [...tokens].sort((a, b) => a.x - b.x);
+    const columns: Word[][] = [];
+    sorted.forEach(token => {
+      const lastColumn = columns[columns.length - 1];
+      if (lastColumn && token.x - lastColumn[lastColumn.length - 1].x <= bandWidth) {
+        lastColumn.push(token);
+      } else {
+        columns.push([token]);
+      }
+    });
+    return columns.map(colTokens => ({
+      tokens: colTokens,
+      avgX: colTokens.reduce((sum, t) => sum + t.x, 0) / colTokens.length,
+    }));
+  };
+
+  const priceColumns = clusterByX(allPriceShapedWords, 40);
+  // A column formed from just one stray token isn't a real recurring column - ignore those
+  // unless EVERY column is a singleton (a receipt with very few price tokens total), in
+  // which case fall back to treating them all as one column (preserves today's behavior on
+  // simple receipts with only one or two prices).
+  const recurringColumns = priceColumns.filter(c => c.tokens.length > 1);
+  const candidateColumns = recurringColumns.length > 0 ? recurringColumns : priceColumns;
+  const amountColumn = candidateColumns.length > 0
+    ? candidateColumns.reduce((rightmost, c) => (c.avgX > rightmost.avgX ? c : rightmost))
+    : null;
+  const amountTokenSet = new Set(amountColumn?.tokens ?? []);
+
+  const priceWords = allPriceShapedWords.filter(w => amountTokenSet.has(w));
+  const skeletonWords = wordObjects.filter(w => !amountTokenSet.has(w));
 
   const lines: Word[][] = [];
   const yTolerance = 15;
@@ -107,7 +145,7 @@ async function tryGoogleVision(imageData: string, debug?: boolean) {
     }
   });
 
-  // Attach each price-shaped token to its nearest skeleton line by Y-distance (comparing
+  // Attach each amount-column token to its nearest skeleton line by Y-distance (comparing
   // against that line's mean Y, which smooths ordinary per-word jitter within the line).
   // Falls back to starting its own line if nothing is plausibly close (e.g. a genuinely
   // isolated numeric line with no nearby text at all) - same as the original behavior for
