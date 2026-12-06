@@ -204,25 +204,33 @@ export default function App() {
     }
 
     try {
+      // Receipts are dense, small-print text, not photographic scenes - OCR needs more
+      // resolution/quality here than a typical photo-sharing compression preset would use.
+      // Confirmed via tests/fixtures/receipts: the previous settings (1500px/q0.7) measurably
+      // corrupted Vision's line-grouping on at least one real receipt (merged two adjacent
+      // rows into one garbled line, producing a wrong price); 2000px/q0.85 fixed it with no
+      // regressions on the other fixtures, and still comfortably under Vercel's body-size
+      // limit even after base64 overhead. This only changes image quality, not the number of
+      // OCR requests made - costs nothing against the Vision free tier.
       const options = {
-        maxSizeMB: 0.5,
-        maxWidthOrHeight: 1500,
+        maxSizeMB: 0.8,
+        maxWidthOrHeight: 2000,
         useWebWorker: true,
         fileType: 'image/jpeg',
-        initialQuality: 0.7
+        initialQuality: 0.85
       };
-      
+
       const compressedFile = await imageCompression(file, options);
-      
+
       let finalFile = compressedFile;
-      
+
       if (compressedFile.size > 1000000) {
         const options2 = {
-          maxSizeMB: 0.3,
-          maxWidthOrHeight: 1200,
+          maxSizeMB: 0.5,
+          maxWidthOrHeight: 1500,
           useWebWorker: true,
           fileType: 'image/jpeg',
-          initialQuality: 0.6
+          initialQuality: 0.75
         };
         finalFile = await imageCompression(compressedFile, options2);
       }
