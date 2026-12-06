@@ -17,5 +17,5 @@
   "total": 407.66,
   "serviceChargeDetected": true,
   "gstDetected": true,
-  "notes": "Mexican restaurant receipt. Service Charge and GST are printed as flat dollar amounts ($34.00 / $33.66), not percentages, so serviceChargePercent/gstPercent are correctly left undetected on this receipt - that's expected, not a gap. Every item's name and price comes out exactly right - the cleanest of the 4 initial fixtures."
+  "notes": "raw-ocr.txt is captured via scripts/capture-receipt-fixture.mjs, i.e. from the same compressed image the live app actually sends to OCR (maxWidthOrHeight 1500, quality 0.7), not the original photo - see merci-marcel's notes for why that distinction matters on some receipts. On this one it doesn't: the compressed capture is essentially identical to an earlier raw-original capture. Service Charge and GST are printed as flat dollar amounts ($34.00 / $33.66), not percentages, so serviceChargePercent/gstPercent are correctly left undetected - that's expected, not a gap. Every item's name and price comes out exactly right - the cleanest of the 4 initial fixtures."
 }

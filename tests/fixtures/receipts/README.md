@@ -16,11 +16,14 @@ memorized these specific receipts, which tells us nothing about the next one.
 
 ```
 tests/fixtures/receipts/<name>/
-  raw-ocr.txt     # frozen OCR output for this receipt (see below)
-  expected.json   # hand-verified ground truth - NOT just "whatever the
-                  # parser currently outputs"
-  photo.jpg       # optional - the original photo, for human reference only.
-                  # Not read by any automated test.
+  raw-ocr.txt          # frozen OCR output for this receipt (see below)
+  expected.json        # hand-verified ground truth - NOT just "whatever the
+                       # parser currently outputs"
+  photo.jpeg           # the original, uncompressed photo - for human reference
+                       # only, not read by any automated test
+  compressed-input.jpg # the actual bytes that were sent to OCR (see below) -
+                       # kept so a discrepancy can be re-investigated later
+                       # without re-deriving it from scratch
 ```
 
 `expected.json` shape:
@@ -59,7 +62,37 @@ what you've actually verified against the real receipt.
 
 Tests run against `raw-ocr.txt`, not the photo itself - re-running live OCR
 on every test run would be slow, cost money, and be non-deterministic
-(OCR engines change over time). To add a new fixture from a real photo:
-upload it through the app once, copy the `=== RAW OCR OUTPUT ===` block from
-the browser console, save it as `raw-ocr.txt`, then hand-verify the expected
-items against the real receipt and write `expected.json`.
+(OCR engines change over time).
+
+## Why `raw-ocr.txt` must come from the COMPRESSED image, not the original
+
+This bit is important and was gotten wrong once already (2026-12-06): the
+live app always compresses a photo client-side (`browser-image-compression`,
+~1500px / quality 0.7, a second pass to ~1200px / quality 0.6 if still over
+1MB) **before** sending it to OCR - never the original. Google Vision's
+output is not resolution-independent: compression artifacts can change how
+it groups words into lines, sometimes merging rows that read cleanly in the
+original photo. A `raw-ocr.txt` captured from the uncompressed original does
+not reliably reflect what the app actually sees in production, and can miss
+real bugs entirely (or report one that isn't reproducible with real traffic).
+
+To add a new fixture from a real photo, use the capture script - it
+replicates the app's exact compression settings before calling OCR:
+
+```bash
+node scripts/capture-receipt-fixture.mjs <photo-path> tests/fixtures/receipts/<name>
+```
+
+This writes `photo.jpeg`, `compressed-input.jpg`, and `raw-ocr.txt` into the
+fixture folder and prints the result. It does NOT write `expected.json` -
+that still has to be hand-verified against the real receipt, by a human
+looking at the photo, not by trusting whatever the parser output looks like.
+
+(The alternative - uploading through the running app and copying the
+`=== RAW OCR OUTPUT ===` block from the browser console - also captures the
+real compressed path, since that's what the app itself sends, and is the
+more exact option. The script uses `sharp` (Node-native) rather than the
+app's actual `browser-image-compression` (browser-only, Canvas-based) to
+approximate the same resize+quality settings - close enough to reproduce
+compression-induced OCR issues, but not guaranteed byte-identical to what a
+real browser would produce for the same photo.)
