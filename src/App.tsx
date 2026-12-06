@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import { Upload, ArrowLeft, Check, AlertCircle, Trash2, QrCode, Share2, ChevronDown, Download } from 'lucide-react';
 import imageCompression from 'browser-image-compression';
 import { useEffect } from 'react';
@@ -29,6 +29,37 @@ interface Receipt {
   uploadedImage: string;
   ocrDetectedTotal?: number;
 }
+
+// Shared by parseReceiptText's item/price matching and parseReceiptMetadata's total
+// detection: finds a standalone "$X.XX"-shaped line within a few lines of `index`,
+// searching backward then forward. `maxPrice` is exclusive and differs by caller - an
+// individual line item is sanity-bounded well under $500, but a receipt's grand total
+// legitimately isn't (a big group bill), so metadata detection passes a much higher bound.
+const findNearbyPrice = (
+  lines: string[],
+  index: number,
+  options: { backward?: number; forward?: number; maxPrice?: number; excludeIndices?: Set<number> } = {}
+): { price: number; lineIndex: number } | null => {
+  const { backward = 0, forward = 0, maxPrice = Infinity, excludeIndices } = options;
+
+  const tryLine = (i: number): { price: number; lineIndex: number } | null => {
+    if (i < 0 || i >= lines.length || excludeIndices?.has(i)) return null;
+    const match = lines[i].match(/^\$?\s*(\d{1,4}\.\d{2})\s*$/);
+    if (!match) return null;
+    const price = parseFloat(match[1]);
+    return price > 0 && price < maxPrice ? { price, lineIndex: i } : null;
+  };
+
+  for (let offset = 1; offset <= backward; offset++) {
+    const result = tryLine(index - offset);
+    if (result) return result;
+  }
+  for (let offset = 1; offset <= forward; offset++) {
+    const result = tryLine(index + offset);
+    if (result) return result;
+  }
+  return null;
+};
 
 export default function App() {
   useEffect(() => {
@@ -69,6 +100,9 @@ export default function App() {
   const [savingAllQr, setSavingAllQr] = useState(false);
   const [showPaynowSection, setShowPaynowSection] = useState(false);
   const [showReconcileModal, setShowReconcileModal] = useState(false);
+  // Bumped on "Start Over" so an in-flight handleFileUpload call (OCR/cleanup) that resolves
+  // afterward can tell it's stale and skip writing its result back into the just-reset state.
+  const uploadSessionRef = useRef(0);
 
   const setStepWithTracking = (newStep: number) => {
     setStep(newStep);
@@ -79,43 +113,50 @@ export default function App() {
     }
   };
 
+  const createDefaultReceipt = (): Receipt => ({
+    id: `receipt-${Date.now()}`,
+    items: [],
+    payer: '',
+    serviceChargeEnabled: false,
+    serviceChargePercent: 10,
+    gstEnabled: false,
+    gstPercent: 9,
+    uploadedImage: ''
+  });
+
   const getCurrentReceipt = (): Receipt => {
-    if (receipts[currentReceiptIndex]) {
-      return receipts[currentReceiptIndex];
-    }
-    return {
-      id: `receipt-${Date.now()}`,
-      items: [],
-      payer: '',
-      serviceChargeEnabled: false,
-      serviceChargePercent: 10,
-      gstEnabled: false,
-      gstPercent: 9,
-      uploadedImage: ''
-    };
+    return receipts[currentReceiptIndex] || createDefaultReceipt();
   };
 
   const currentReceipt = getCurrentReceipt();
 
+  // Uses the functional setState form so sequential calls within one async handler (e.g.
+  // handleFileUpload setting uploadedImage, then later items+metadata) always build on each
+  // other rather than on a stale `receipts` snapshot captured when the handler started.
   const updateCurrentReceipt = (updates: Partial<Receipt>) => {
-    const newReceipts = [...receipts];
-    if (newReceipts[currentReceiptIndex]) {
-      newReceipts[currentReceiptIndex] = { ...newReceipts[currentReceiptIndex], ...updates };
-    } else {
-      newReceipts[currentReceiptIndex] = { ...getCurrentReceipt(), ...updates };
-    }
-    setReceipts(newReceipts);
+    setReceipts(prevReceipts => {
+      const newReceipts = [...prevReceipts];
+      newReceipts[currentReceiptIndex] = {
+        ...(newReceipts[currentReceiptIndex] || createDefaultReceipt()),
+        ...updates
+      };
+      return newReceipts;
+    });
   };
 
   const parseReceiptText = (text: string): ReceiptItem[] => {
     const items: ReceiptItem[] = [];
     const lines = text.split('\n').map(line => line.trim()).filter(line => line.length > 0);
     
+    // Only terms that are essentially never part of a real dish/item name - ambiguous
+    // ones like "discount"/"promo"/"member"/"loyalty" are deliberately left out of this
+    // hard, silent, unrecoverable exclusion (a false match here means the item never even
+    // reaches the list). Those are instead left for Gemini's flaggedForReview to catch,
+    // which is reviewable and dismissable rather than a silent drop.
     const excludeTerms = [
       'total', 'subtotal', 'tax', 'gst', 'service', 'charge',
       'cash', 'change', 'payment', 'receipt', 'thank', 'survey', 'price',
-      'visa', 'mastercard', 'amex', 'nets', 'paynow', 'debit', 'cashback',
-      'rounding', 'discount', 'promo', 'member', 'loyalty', 'vat',
+      'visa', 'mastercard', 'amex', 'nets', 'paynow', 'debit', 'cashback', 'vat',
       'svc chg', 'svc charge', 'cover charge', 'approval code', 'auth code',
       'terminal', 'merchant', 'invoice no', 'ref no', 'table no', 'order no',
       'cashier', 'operator'
@@ -173,54 +214,22 @@ export default function App() {
           return;
         }
         
-        // Look BACKWARD for price (2-3 lines)
-        let foundPrice = null;
-        for (let offset = 1; offset <= 3; offset++) {
-          const prevIndex = index - offset;
-          if (prevIndex < 0) break;
-          if (processedIndices.has(prevIndex)) continue;
-          
-          const prevLine = lines[prevIndex];
-          const priceMatch = prevLine.match(/^\$?\s*(\d+\.\d{2})$/);
-          
-          if (priceMatch) {
-            const price = parseFloat(priceMatch[1]);
-            if (price > 0 && price < 500) {
-              foundPrice = price;
-              processedIndices.add(prevIndex);
-              break;
-            }
-          }
-        }
-        
-        // Look FORWARD for price (1-2 lines)
-        if (foundPrice === null) {
-          for (let offset = 1; offset <= 2; offset++) {
-            const nextIndex = index + offset;
-            if (nextIndex >= lines.length) break;
-            if (processedIndices.has(nextIndex)) continue;
-            
-            const nextLine = lines[nextIndex];
-            const priceMatch = nextLine.match(/^\$?\s*(\d+\.\d{2})$/);
-            
-            if (priceMatch) {
-              const price = parseFloat(priceMatch[1]);
-              if (price > 0 && price < 500) {
-                foundPrice = price;
-                processedIndices.add(nextIndex);
-                break;
-              }
-            }
-          }
-        }
-        
-        if (foundPrice !== null) {
+        // Look backward (2-3 lines) then forward (1-2 lines) for a standalone price.
+        const priceResult = findNearbyPrice(lines, index, {
+          backward: 3,
+          forward: 2,
+          maxPrice: 500,
+          excludeIndices: processedIndices,
+        });
+
+        if (priceResult !== null) {
           items.push({
             id: `ocr-${Date.now()}-${index}`,
             name: itemName,
-            price: foundPrice,
+            price: priceResult.price,
             assignedTo: []
           });
+          processedIndices.add(priceResult.lineIndex);
           processedIndices.add(index);
         }
       }
@@ -250,16 +259,25 @@ export default function App() {
       return match ? parseFloat(match[1]) : undefined;
     };
 
+    // Same line first (the label and its price often share a line, e.g. "TOTAL $35.97"),
+    // then forward, then backward as a fallback. Forward must come first: the line right
+    // before a "Total" label is usually an unrelated charge (SC/GST) amount, not the total
+    // itself, whereas the total's own value is almost always the line right after the label.
     const findPriceNearLine = (index: number): number | undefined => {
-      const samLine = lines[index].match(/\$?\s*(\d{1,4}\.\d{2})\s*$/);
-      if (samLine) return parseFloat(samLine[1]);
-      for (let offset = 1; offset <= 2; offset++) {
-        const next = lines[index + offset];
-        const match = next?.match(/^\$?\s*(\d{1,4}\.\d{2})\s*$/);
-        if (match) return parseFloat(match[1]);
+      const sameLine = lines[index].match(/\$?\s*(\d{1,4}\.\d{2})\s*$/);
+      if (sameLine) {
+        const price = parseFloat(sameLine[1]);
+        if (price > 0) return price;
       }
-      return undefined;
+      const forward = findNearbyPrice(lines, index, { forward: 2 });
+      if (forward) return forward.price;
+      return findNearbyPrice(lines, index, { backward: 2 })?.price;
     };
+
+    // A line saying the charge was explicitly NOT applied ("Service Charge Waived",
+    // "GST Exempt") shouldn't be treated as detecting that charge.
+    const isNegated = (line: string): boolean =>
+      /waived|exempt|not\s*incl|excl(uding|\.)|n\/?a\b|\bnil\b/.test(line);
 
     lines.forEach((line, index) => {
       const lower = line.toLowerCase();
@@ -276,13 +294,13 @@ export default function App() {
         }
       }
 
-      if (/\bsvc\b|\bservice\s*charge\b|\bs\/c\b/.test(lower)) {
+      if (/\bsvc\b|\bservice\s*charge\b|\bs\/c\b/.test(lower) && !isNegated(lower)) {
         metadata.serviceChargeDetected = true;
         const pct = extractPercent(line);
         if (pct !== undefined) metadata.serviceChargePercent = pct;
       }
 
-      if (/\bgst\b|\bvat\b|goods\s*and\s*services\s*tax/.test(lower)) {
+      if (/\bgst\b|\bvat\b|goods\s*and\s*services\s*tax/.test(lower) && !isNegated(lower)) {
         metadata.gstDetected = true;
         const pct = extractPercent(line);
         if (pct !== undefined) metadata.gstPercent = pct;
@@ -298,11 +316,19 @@ export default function App() {
   // Never touches price and never removes an item - flags are just a hint shown in the UI,
   // and dismissable there. Returns the original items unchanged on any failure.
   const cleanUpItemNames = async (items: ReceiptItem[]): Promise<ReceiptItem[]> => {
+    // Bounds the wait even if the serverless function itself is slow to start or never
+    // responds - the server's own 6s Gemini timeout only covers the call *inside* the
+    // function, not a cold start or network issue reaching it in the first place. Now that
+    // this call is awaited before items are shown, an unbounded hang would otherwise freeze
+    // the OCR spinner indefinitely.
+    const controller = new AbortController();
+    const clientTimeout = setTimeout(() => controller.abort(), 9000);
     try {
       const response = await fetch('/api/clean-items', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ names: items.map(i => i.name) }),
+        signal: controller.signal,
       });
       if (!response.ok) return items;
 
@@ -334,6 +360,8 @@ export default function App() {
       }));
     } catch {
       return items;
+    } finally {
+      clearTimeout(clientTimeout);
     }
   };
 
@@ -360,6 +388,8 @@ export default function App() {
       await new Promise(resolve => setTimeout(resolve, 50));
     }
     setIsProcessing(true);
+    const mySession = uploadSessionRef.current;
+    const isStale = () => uploadSessionRef.current !== mySession;
     tracking.ocrStarted();
     // After OCR starts
     if (currentReceiptIndex === 0) {
@@ -405,6 +435,7 @@ export default function App() {
         reader.readAsDataURL(file);
       });
       
+      if (isStale()) return;
       updateCurrentReceipt({ uploadedImage: originalBase64 });
 
       const response = await fetch('/api/ocr', {
@@ -450,22 +481,33 @@ export default function App() {
 
       if (parsedItems.length === 0) {
         tracking.ocrFailed('No items found');
-        setError('No items found. Add manually below.');
-        updateCurrentReceipt({ items: [], ...metadataUpdates });
+        if (!isStale()) {
+          setError('No items found. Add manually below.');
+          updateCurrentReceipt({ items: [], ...metadataUpdates });
+        }
       } else {
         tracking.ocrSuccess(parsedItems.length);
         const cleanedItems = await cleanUpItemNames(parsedItems);
-        updateCurrentReceipt({ items: cleanedItems, ...metadataUpdates });
+        if (!isStale()) {
+          updateCurrentReceipt({ items: cleanedItems, ...metadataUpdates });
+        }
       }
 
     } catch (err) {
       const errorMsg = err instanceof Error ? err.message : 'Unknown error';
       tracking.ocrFailed(errorMsg);
-      setError(`OCR failed: ${errorMsg}. Please add items manually.`);
-      updateCurrentReceipt({ items: [] });
+      if (!isStale()) {
+        setError(`OCR failed: ${errorMsg}. Please add items manually.`);
+        // Clear any ocrDetectedTotal left over from an earlier successful scan on this
+        // receipt slot - otherwise a stale total can falsely trigger the reconciliation
+        // check against items the user is about to enter by hand.
+        updateCurrentReceipt({ items: [], ocrDetectedTotal: undefined });
+      }
     } finally {
-      setIsProcessing(false);
-      setOcrProgress(0);
+      if (!isStale()) {
+        setIsProcessing(false);
+        setOcrProgress(0);
+      }
     }
   };
   
@@ -965,6 +1007,38 @@ export default function App() {
   // Prefers the native share sheet (lets the user save straight to Photos/Camera Roll,
   // or send directly via Messages/WhatsApp) and falls back to a plain file download
   // on browsers/desktops without Web Share file support.
+  const payNowFilename = (transfer: { to: string; amount: number }): string =>
+    `paynow-${transfer.to}-${transfer.amount.toFixed(2)}.png`.replace(/\s+/g, '-');
+
+  // Shared by sharePayNowQr and saveAllPayNowQr: prefers the native share sheet (lets the
+  // user save straight to Photos/Camera Roll, or send directly via Messages/WhatsApp) for
+  // one or many files at once, and falls back to a plain file download per file otherwise.
+  // Just the file(s) - no title/text - since some share targets (e.g. Telegram) attach those
+  // as a visible caption, and all context (recipient, amount, sender) is already on the image.
+  const shareOrDownloadFiles = async (files: File[]): Promise<void> => {
+    if (navigator.canShare && navigator.canShare({ files })) {
+      try {
+        await navigator.share({ files });
+      } catch (shareErr) {
+        // AbortError = user dismissed the share sheet - not a real failure.
+        if (shareErr instanceof Error && shareErr.name !== 'AbortError') {
+          throw shareErr;
+        }
+        return;
+      }
+    } else {
+      files.forEach((file) => {
+        const url = URL.createObjectURL(file);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = file.name;
+        link.click();
+        URL.revokeObjectURL(url);
+      });
+    }
+    tracking.paynowQrGenerated();
+  };
+
   const sharePayNowQr = async (transfer: { from: string; to: string; amount: number }) => {
     const rawPhone = creditorPhones[transfer.to] || '';
     const mobile = normalizeSgMobile(rawPhone);
@@ -979,31 +1053,8 @@ export default function App() {
 
     try {
       const blob = await buildPayNowQrImage(transfer, mobile);
-      const filename = `paynow-${transfer.to}-${transfer.amount.toFixed(2)}.png`.replace(/\s+/g, '-');
-      const file = new File([blob], filename, { type: 'image/png' });
-
-      if (navigator.canShare && navigator.canShare({ files: [file] })) {
-        try {
-          // Just the file - all context (recipient, amount, sender) is already on the image
-          // itself. Some share targets (e.g. Telegram) attach title/text as a visible caption,
-          // which we don't want to force on the user; they can add their own if they want.
-          await navigator.share({ files: [file] });
-          tracking.paynowQrGenerated();
-        } catch (shareErr) {
-          // AbortError = user dismissed the share sheet - not a real failure.
-          if (shareErr instanceof Error && shareErr.name !== 'AbortError') {
-            throw shareErr;
-          }
-        }
-      } else {
-        const url = URL.createObjectURL(blob);
-        const link = document.createElement('a');
-        link.href = url;
-        link.download = filename;
-        link.click();
-        URL.revokeObjectURL(url);
-        tracking.paynowQrGenerated();
-      }
+      const file = new File([blob], payNowFilename(transfer), { type: 'image/png' });
+      await shareOrDownloadFiles([file]);
     } catch (err) {
       setError('Could not generate QR code. Please try again.');
       console.error('PayNow QR generation failed:', err);
@@ -1027,37 +1078,20 @@ export default function App() {
     setError('');
 
     try {
-      const files: File[] = [];
-      for (const transfer of readyTransfers) {
-        const mobile = normalizeSgMobile(creditorPhones[transfer.to] || '');
-        if (!mobile) continue;
-        const blob = await buildPayNowQrImage(transfer, mobile);
-        const filename = `paynow-${transfer.to}-${transfer.amount.toFixed(2)}.png`.replace(/\s+/g, '-');
-        files.push(new File([blob], filename, { type: 'image/png' }));
-      }
+      // Each transfer's QR is independent - build them all concurrently rather than
+      // waiting for each canvas render to finish before starting the next.
+      const files = (await Promise.all(
+        readyTransfers.map(async (transfer) => {
+          const mobile = normalizeSgMobile(creditorPhones[transfer.to] || '');
+          if (!mobile) return null;
+          const blob = await buildPayNowQrImage(transfer, mobile);
+          return new File([blob], payNowFilename(transfer), { type: 'image/png' });
+        })
+      )).filter((f): f is File => f !== null);
 
       if (files.length === 0) throw new Error('No QR codes could be generated');
 
-      if (navigator.canShare && navigator.canShare({ files })) {
-        try {
-          await navigator.share({ files });
-          tracking.paynowQrGenerated();
-        } catch (shareErr) {
-          if (shareErr instanceof Error && shareErr.name !== 'AbortError') {
-            throw shareErr;
-          }
-        }
-      } else {
-        files.forEach((file) => {
-          const url = URL.createObjectURL(file);
-          const link = document.createElement('a');
-          link.href = url;
-          link.download = file.name;
-          link.click();
-          URL.revokeObjectURL(url);
-        });
-        tracking.paynowQrGenerated();
-      }
+      await shareOrDownloadFiles(files);
     } catch (err) {
       setError('Could not generate QR codes. Please try again.');
       console.error('Save all PayNow QR failed:', err);
@@ -1075,6 +1109,7 @@ export default function App() {
             onClick={() => {
               if (window.confirm('Start over? This will clear all data.')) {
                 tracking.startedOver();
+                uploadSessionRef.current += 1;
                 setStep(1);
                 setReceipts([]);
                 setCurrentReceiptIndex(0);
@@ -1087,6 +1122,8 @@ export default function App() {
                 setCreditorPhones({});
                 setShowPaynowSection(false);
                 setShowReconcileModal(false);
+                setQrGeneratingKey(null);
+                setSavingAllQr(false);
               }
             }}
           >
