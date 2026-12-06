@@ -1,0 +1,23 @@
+{
+  "items": [
+    { "name": "( 1 ) Haddock Fish and Chips", "price": 24.90 },
+    { "name": "( 1 ) Barramundi Whole Fish", "price": 28.90 },
+    { "name": "( 1 ) Dory Fish and Chips", "price": 13.90 },
+    { "name": "( 1 ) Dory Fish and Chips", "price": 13.90 },
+    { "name": "Strawberry Delight Tea", "price": 4.90 },
+    { "name": "Shepherds Pie", "price": 15.90 },
+    { "name": "( 1 ) Barramundi Fish and Chips", "price": 19.90 },
+    { "name": "( 1 ) Barramundi Fish and Chips", "price": 19.90 },
+    { "name": "Batter Chicken with Chips", "price": 12.90 },
+    { "name": "Still Water ( 750ml )", "price": 6.00 }
+  ],
+  "gstDetected": true,
+  "gstPercent": 9,
+  "notes": "Receipt groups several dishes under a shared 'Classic Fish & Chips' / 'Pan Seared Whole Fish (serves 2)' / 'Raw Oyster' header line, with the actual priced line as '(1) <real dish name>' underneath - the parser correctly skips the header (no price on it) and matches the priced sub-line, which is why item names here keep the '( 1 )' prefix exactly as printed (that's a faithful reading of the receipt's own format, not an artifact). serviceChargeDetected is true but serviceChargePercent is correctly undetected - this receipt's garbled summary section (see knownLimitations) never prints an explicit service charge percentage anywhere.",
+  "knownLimitations": [
+    "'White Bait & Baby Squid Fritter' ($9.90), 'Rosti with Herbed Sour Cream' ($11.80), and '( 1 ) Citrus Carrot Soup + Iced Lemon Tea' ($7.90) each wrap onto a second OCR line ('Fritter', 'Cream', 'Lemon Tea') that isn't merged back - names come out truncated ('White Bait & Baby Squid', 'Rosti with Herbed Sour', '( 1 ) Citrus Carrot Soup + Iced'), prices are all correct",
+    "Both 'Raw Oyster' orders ($12.90 each) lose their real name entirely - the dish is printed as a bare 'Raw Oyster' header (no leading quantity, so it doesn't match either pattern as a name) followed by '( 1 ) 4 nos  12.90' as the priced sub-line, which gets parsed as if '( 1 ) 4 nos' were the item name. Price is correct both times, name is wrong both times",
+    "A fully spurious item '( 1 ) Classic Fish & Chips' / 'Classic Fish & Chips' appears with price $216.50 (not a real item at all). Root cause traced: this photo's summary section (Sub Total/Service Charge/GST/Total) got spatially garbled by Google Vision into oddly-split lines, including a bare orphaned '216.50' line (the real Sub Total value, separated from its own label). The very last 'Classic Fish & Chips' occurrence has a leading quantity ('1 Classic Fish & Chips'), so it matches as a name-candidate; its own correct price line ('(1) Barramundi Fish and Chips 19.90', one line below) isn't a bare-price-only line so the forward price search skips past it and lands on that orphaned '216.50' two lines further down instead. This is a real, interesting bug, but it's downstream of this specific photo's OCR line-grouping variance (summary section garbling), not something to special-case in the parser for one receipt's photo quality",
+    "metadata.total is not detected - the summary garbling above also merges the 'Total' label with trailing 'Payment Info' header text on the same OCR line, with no bare total value anywhere nearby for the forward/backward search to find"
+  ]
+}

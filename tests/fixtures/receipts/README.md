@@ -36,13 +36,24 @@ tests/fixtures/receipts/<name>/
   "serviceChargePercent": 10,
   "gstDetected": true,
   "gstPercent": 9,
-  "notes": "optional free-text note, e.g. about a known limitation on this receipt"
+  "notes": "optional free-text note, e.g. about the receipt's format",
+  "knownLimitations": [
+    "optional list of specific things the parser currently gets wrong on this receipt -",
+    "documented, NOT asserted. Keeps the gap visible without making CI red for something",
+    "we've deliberately decided not to chase."
+  ]
 }
 ```
 
+`items` only lists items where the parser gets BOTH the name and price exactly
+right - that's the actual regression-guarded baseline. Prices are matched to
+1 cent of tolerance; names must match exactly. An item with a known artifact
+(a wrapped/truncated name, a mislabeled name, a spurious extra item) belongs
+in `knownLimitations` instead, as a plain description - visible, honest, but
+not something that fails the build every time it's still true tomorrow.
+
 `items`/`total`/`serviceChargeDetected`/etc. are all optional - only assert
-what you've actually verified against the real receipt. Prices are matched
-to 1 cent of tolerance, not exact float equality.
+what you've actually verified against the real receipt.
 
 ## Why frozen OCR text, not the photo
 

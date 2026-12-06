@@ -1,0 +1,28 @@
+Table : 35
+Waiter : Chan Shunji , Terry
+2.00 350C . Fresh Soya Cinca 7.20
+鲜 豆浆 仙草 ( 冷 )
+1.00 312C . Milo C ( Cold ) 4.30
+美 ( 冷 )
+1.00 366A . Teh C Cincau Ice 4.50
+奶茶 C 仙草 冰
+** BEVERAGES 16.00
+1.00 852. Oriental Fried Ch 9.90
+华阳 炸 鸡腿肉 米 暹
+1.00 235. Mango Sago with G 5.90
+芒果 仙草 露
+1.00 385A . Cendol with Ice 5.50
+煎 蕊 冰淇淋
+** FOOD 21.30
+1.00 901A . Double Butter Ka 2.70
+双 牛油 烤 面包 香 椰
+** PASTRY 2.70
+SUBTTL 40.00
+SVC CHG 10 % 4.00
+GST 9 % 3.96
+TOTAL 47.96
+VISA 47.96
+XXXXXXXXXXXX2769
+Thank you
+Please come again !
+HT

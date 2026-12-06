@@ -1,0 +1,33 @@
+Order # 1139377
+Station # T2 Patio
+Eat In Order
+Cashier : George K
+Table : 11
+Server : Afiq A
+Date : 25/3/26 , 6:54 PM
+Is Pre - payment visa1578
+2 LH Jug Frozen Lime Margarita $ 90.00
+$ 45.00 each
+6 Filtered Water $ 6.00
+$ 1.00 each
+Chips & Guac $ 12.00
+4 Baja Fish Taco $ 48.00
+$ 12.00 each
+3 Lamb Taco $ 36.00
+$ 12.00 each
+Prawn Taco $ 13.00
+2 Elotes $ 16.00
+$ 8.00 each
+Crab Tostada $ 18.00
+2 Wagyu Beef Tostada $ 32.00
+$ 16.00 each
+Roasted Tajin Cauliflower $ 10.00
+Chicken Quesadilla $ 19.00
+Blue Corn Cake $ 12.00
+2 Super Churros $ 28.00
+$ 14.00 each
+Service Charge $ 34.00
+Total Item Count : 27
+Subtotal : $ 374.00
+GST : $ 33.66
+Total : $ 407.66

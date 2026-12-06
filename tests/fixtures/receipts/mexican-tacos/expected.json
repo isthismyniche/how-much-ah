@@ -1,0 +1,21 @@
+{
+  "items": [
+    { "name": "LH Jug Frozen Lime Margarita", "price": 90.00 },
+    { "name": "Filtered Water", "price": 6.00 },
+    { "name": "Chips & Guac", "price": 12.00 },
+    { "name": "Baja Fish Taco", "price": 48.00 },
+    { "name": "Lamb Taco", "price": 36.00 },
+    { "name": "Prawn Taco", "price": 13.00 },
+    { "name": "Elotes", "price": 16.00 },
+    { "name": "Crab Tostada", "price": 18.00 },
+    { "name": "Wagyu Beef Tostada", "price": 32.00 },
+    { "name": "Roasted Tajin Cauliflower", "price": 10.00 },
+    { "name": "Chicken Quesadilla", "price": 19.00 },
+    { "name": "Blue Corn Cake", "price": 12.00 },
+    { "name": "Super Churros", "price": 28.00 }
+  ],
+  "total": 407.66,
+  "serviceChargeDetected": true,
+  "gstDetected": true,
+  "notes": "Mexican restaurant receipt. Service Charge and GST are printed as flat dollar amounts ($34.00 / $33.66), not percentages, so serviceChargePercent/gstPercent are correctly left undetected on this receipt - that's expected, not a gap. Every item's name and price comes out exactly right - the cleanest of the 4 initial fixtures."
+}

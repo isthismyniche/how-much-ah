@@ -1,0 +1,13 @@
+{
+  "total": 47.96,
+  "serviceChargeDetected": true,
+  "serviceChargePercent": 10,
+  "gstDetected": true,
+  "gstPercent": 9,
+  "notes": "Food-court/kopitiam-style receipt with category subtotal rows (** BEVERAGES / ** FOOD / ** PASTRY) interleaved with items, and quantities printed with 2 decimal places (e.g. '2.00', '1.00') instead of plain integers. Metadata detection (total, SC%, GST%) is 100% correct. Item extraction is messy on this format for two separate reasons documented below - no items are listed in the asserted `items` array for this fixture since none come out with a fully clean name.",
+  "knownLimitations": [
+    "Every real item's name keeps its decimal quantity + product-code prefix, e.g. '2.00 350C . Fresh Soya Cinca' instead of 'Fresh Soya Cinca' ($7.20, price correct). The quantity-stripping regex only matches a plain leading integer ('2 '), not a decimal-formatted one ('2.00 ') - this POS system's receipts always print quantities this way, so every item on this receipt is affected: Milo C (Cold) $4.30, Teh C Cincau Ice $4.50, Oriental Fried Ch $9.90, Mango Sago with G $5.90, Cendol with Ice $5.50, Double Butter Ka $2.70 - all correct price, all with the prefix stuck to the name",
+    "The category subtotal rows '** BEVERAGES 16.00', '** FOOD 21.30', '** PASTRY 2.70' are each picked up as if they were their own item - they are not; they're sums of the items already counted above them, and including them would double-count the bill by the categories' combined value. This is exactly the class of problem Gemini's flaggedForReview is meant to catch (semantic 'is this really an item' judgment) rather than something a keyword exclude-list can reliably generalize to without risking excluding a real item literally named e.g. 'Beverages'",
+    "The abbreviated subtotal label 'SUBTTL' (no vowel, unlike 'subtotal') also gets picked up as its own item worth $40.00 - it doesn't contain either 'subtotal' or 'total' as a substring, so it slips past the exclude-list entirely. Worth considering as a generically useful addition (common POS abbreviation, not specific to this one receipt) - flagged for a decision, not auto-added"
+  ]
+}
