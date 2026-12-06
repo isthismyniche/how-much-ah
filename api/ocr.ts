@@ -209,6 +209,9 @@ async function tryGoogleVision(imageData: string, debug?: boolean) {
     // the request body) - the app itself never reads this.
     ...(debug ? {
       debugLines: lines.map(line => line.map(w => ({ text: w.text, x: Math.round(w.x), y: Math.round(w.y) }))),
+      // Raw words in Vision's own original order (pre-reconstruction) - needed to faithfully
+      // simulate the greedy, order-dependent merge algorithm locally without redeploying.
+      debugRawWords: wordObjects.map(w => ({ text: w.text, x: Math.round(w.x), y: Math.round(w.y) })),
     } : {})
   };
 }
