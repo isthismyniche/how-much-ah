@@ -223,6 +223,21 @@ PayNow QR generation
 Donation interactions
 
 
+🧪 Testing
+npm test runs the receipt-parsing test suite (Vitest) against src/lib/receiptParsing.ts -
+pure functions, no network/OCR calls, so it's fast and free to run.
+
+Two kinds of tests:
+- tests/receiptParsing.test.ts: hand-crafted synthetic cases documenting specific parser
+  behaviors and known limitations.
+- tests/receiptParsing.fixtures.test.ts: runs against real receipts under
+  tests/fixtures/receipts/<name>/ (frozen OCR text + hand-verified expected output - see
+  that folder's README). These are regression references, not something the parser is
+  tuned to pass - a failure means "something changed," not "add a narrower regex for this
+  one receipt."
+
+Runs automatically on push/PR via .github/workflows/test.yml.
+
 🤝 Contributing
 Contributions are welcome! Areas for improvement:
 
