@@ -165,9 +165,10 @@ async function tryGoogleVision(imageData: string, debug?: boolean) {
     ProcessingTimeInMilliseconds: '0',
     SearchablePDFURL: '',
     ocrMethod: 'google_vision_spatial',
-    // Temporary diagnostic (2026-12-06): raw word boxes + how they got grouped, to
-    // investigate why the Y-tolerance grouping misaligns rows on some table-layout
-    // receipts. Only included when explicitly requested - the app never reads this.
+    // Diagnostic tool (added 2026-12-06, used to root-cause the home-singapore fixture):
+    // raw word boxes + how they ended up grouped into lines, for investigating future
+    // row-misalignment reports. Only included when explicitly requested ({debug: true} in
+    // the request body) - the app itself never reads this.
     ...(debug ? {
       debugLines: lines.map(line => line.map(w => ({ text: w.text, x: Math.round(w.x), y: Math.round(w.y) }))),
     } : {})

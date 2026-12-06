@@ -14,15 +14,15 @@ CHECK : SO_1796037041910
 H1
 DESCRIPTION QTY U'PRICE AMOUNT
 Hunan Style 1 22.00 22.00
-Wok - fried Pork with G .. 28.00
-Claypot Rice with 1 28.00
-Preserved Sausage Med .. 22.00
-Claypot Braised 1 22.00
+Wok - fried Pork with G ..
+Claypot Rice with 1 28.00 28.00
+Preserved Sausage Med ..
+Claypot Braised 1 22.00 22.00
 Tofu 豆腐 煲 2 15.00 30.00
 Burnt Brussels
 Sprout 1 24.00 24.00
-Chef Ming's Spicy 红云 , 28.00
-Popcorn Chicken 1 28.00
+Chef Ming's Spicy 红云 ,
+Popcorn Chicken 1 28.00 28.00
 [ HH ] Sapporo ( 2
 Pint ) 1 28.00 28.00
 [ HH ] SOJU ( 2
