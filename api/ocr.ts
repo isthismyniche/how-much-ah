@@ -19,19 +19,6 @@ function getVisionClient() {
 }
 
 // Google Vision OCR
-//
-// Uses documentTextDetection (Vision's model for dense/structured documents - forms,
-// invoices, receipts) rather than plain textDetection. The previous version called
-// textDetection and manually reconstructed lines from individual word bounding boxes using
-// a flat Y-coordinate tolerance, which has no concept of table columns: a receipt whose
-// item description wraps onto a second line (common on multi-column "DESCRIPTION / QTY /
-// U'PRICE / AMOUNT" layouts) would have that wrapped line's Y-band drift into the wrong
-// row, shifting quantity/price values onto the wrong item. documentTextDetection returns
-// Vision's own paragraph/block structure instead of raw words, which is specifically built
-// to group wrapped lines within a document correctly - letting Vision's layout model do
-// this instead of a hand-rolled heuristic. Same pricing/quota category as textDetection
-// (confirmed via Google's pricing page: both fall under "Text Detection"), so this is still
-// exactly one Vision call per receipt - no extra free-tier cost.
 async function tryGoogleVision(imageData: string) {
   const client = getVisionClient();
   if (!client) {
@@ -41,14 +28,79 @@ async function tryGoogleVision(imageData: string) {
   // Remove data URL prefix if present
   const base64Data = imageData.split(',')[1] || imageData;
 
-  const [result] = await client.documentTextDetection({
+  const [result] = await client.textDetection({
     image: { content: base64Data }
   });
 
-  const finalText = result.fullTextAnnotation?.text;
-  if (!finalText) {
+  const textAnnotations = result.textAnnotations;
+  if (!textAnnotations || textAnnotations.length === 0) {
     throw new Error('No text detected');
   }
+
+  // Skip first annotation (it's the full text)
+  const words = textAnnotations.slice(1);
+
+  // Group words by their vertical position (Y coordinate)
+  interface Word {
+    text: string;
+    x: number;
+    y: number;
+    vertices: any;
+  }
+
+  const wordObjects: Word[] = words.map(word => {
+    const vertices = word.boundingPoly?.vertices || [];
+    const avgY = vertices.length > 0 
+      ? vertices.reduce((sum: number, v: any) => sum + (v.y || 0), 0) / vertices.length
+      : 0;
+    const avgX = vertices.length > 0
+      ? vertices.reduce((sum: number, v: any) => sum + (v.x || 0), 0) / vertices.length
+      : 0;
+    
+    return {
+      text: word.description || '',
+      x: avgX,
+      y: avgY,
+      vertices
+    };
+  });
+
+  // Group words into lines based on Y coordinate (tolerance of 8 pixels)
+  const lines: Word[][] = [];
+  const yTolerance = 15;
+
+  wordObjects.forEach(word => {
+    let addedToLine = false;
+    
+    for (const line of lines) {
+      const minY = Math.min(...line.map(w => w.y));
+      const maxY = Math.max(...line.map(w => w.y));
+      
+      // Check if word is within the Y-range of this line (with tolerance)
+      if (word.y >= minY - yTolerance && word.y <= maxY + yTolerance) {
+        line.push(word);
+        addedToLine = true;
+        break;
+      }
+    }
+    
+    if (!addedToLine) {
+      lines.push([word]);
+    }
+  });
+
+  // Sort lines by Y position (top to bottom)
+  lines.sort((a, b) => a[0].y - b[0].y);
+
+  // Sort words in each line by X position (left to right)
+  lines.forEach(line => line.sort((a, b) => a.x - b.x));
+
+  // Join words in each line to create text lines
+  const textLines = lines.map(line => 
+    line.map(w => w.text).join(' ')
+  );
+
+  const finalText = textLines.join('\n');
 
   // Format to match OCR.space response structure
   return {
@@ -63,7 +115,7 @@ async function tryGoogleVision(imageData: string) {
     IsErroredOnProcessing: false,
     ProcessingTimeInMilliseconds: '0',
     SearchablePDFURL: '',
-    ocrMethod: 'google_vision_document'
+    ocrMethod: 'google_vision_spatial'
   };
 }
 
