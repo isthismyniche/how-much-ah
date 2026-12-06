@@ -65,17 +65,35 @@ async function tryGoogleVision(imageData: string, debug?: boolean) {
     };
   });
 
-  // Group words into lines based on Y coordinate (tolerance of 8 pixels)
+  // Column-aware line reconstruction (2026-12-06). The previous version ran every word
+  // (text and numbers alike) through one flat, growing-range Y-tolerance merge. That breaks
+  // on receipts with wrapped, multi-line item descriptions next to a right-aligned price
+  // column (see tests/fixtures/receipts/home-singapore): ordinary per-word coordinate noise
+  // on a price token is sometimes just large enough to cross into the row ABOVE instead of
+  // its own row, especially when that row above is a tightly-spaced wrapped continuation
+  // line. Root-caused via tests/fixtures/receipts/home-singapore/compressed-input.jpg:
+  // a price token measurably closer (by Y) to the wrong row's text than its own.
+  //
+  // Fix: build line "skeletons" from non-price text only (its own Y-jitter is what the
+  // original tolerance-based grouping handles fine), then attach each price-shaped token to
+  // whichever skeleton line's mean Y is NEAREST - not just "within tolerance" of a
+  // continuously-growing range - so a price can't drift into an adjacent row merely because
+  // the current row's bounds happened to grow close enough to reach it.
+  const isPriceShaped = (text: string): boolean => /^\$?\d{1,4}\.\d{2}$/.test(text);
+
+  const skeletonWords = wordObjects.filter(w => !isPriceShaped(w.text));
+  const priceWords = wordObjects.filter(w => isPriceShaped(w.text));
+
   const lines: Word[][] = [];
   const yTolerance = 15;
 
-  wordObjects.forEach(word => {
+  skeletonWords.forEach(word => {
     let addedToLine = false;
-    
+
     for (const line of lines) {
       const minY = Math.min(...line.map(w => w.y));
       const maxY = Math.max(...line.map(w => w.y));
-      
+
       // Check if word is within the Y-range of this line (with tolerance)
       if (word.y >= minY - yTolerance && word.y <= maxY + yTolerance) {
         line.push(word);
@@ -83,14 +101,45 @@ async function tryGoogleVision(imageData: string, debug?: boolean) {
         break;
       }
     }
-    
+
     if (!addedToLine) {
       lines.push([word]);
     }
   });
 
-  // Sort lines by Y position (top to bottom)
-  lines.sort((a, b) => a[0].y - b[0].y);
+  // Attach each price-shaped token to its nearest skeleton line by Y-distance (comparing
+  // against that line's mean Y, which smooths ordinary per-word jitter within the line).
+  // Falls back to starting its own line if nothing is plausibly close (e.g. a genuinely
+  // isolated numeric line with no nearby text at all) - same as the original behavior for
+  // an unmatched word.
+  const maxAttachDistance = 50;
+
+  priceWords.forEach(priceWord => {
+    let bestLine: Word[] | null = null;
+    let bestDistance = Infinity;
+
+    for (const line of lines) {
+      const meanY = line.reduce((sum, w) => sum + w.y, 0) / line.length;
+      const distance = Math.abs(priceWord.y - meanY);
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        bestLine = line;
+      }
+    }
+
+    if (bestLine && bestDistance <= maxAttachDistance) {
+      bestLine.push(priceWord);
+    } else {
+      lines.push([priceWord]);
+    }
+  });
+
+  // Sort lines by (mean) Y position top to bottom
+  lines.sort((a, b) => {
+    const meanA = a.reduce((sum, w) => sum + w.y, 0) / a.length;
+    const meanB = b.reduce((sum, w) => sum + w.y, 0) / b.length;
+    return meanA - meanB;
+  });
 
   // Sort words in each line by X position (left to right)
   lines.forEach(line => line.sort((a, b) => a.x - b.x));
