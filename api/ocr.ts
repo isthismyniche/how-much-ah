@@ -19,7 +19,7 @@ function getVisionClient() {
 }
 
 // Google Vision OCR
-async function tryGoogleVision(imageData: string) {
+async function tryGoogleVision(imageData: string, debug?: boolean) {
   const client = getVisionClient();
   if (!client) {
     throw new Error('Google Vision client not initialized');
@@ -115,7 +115,13 @@ async function tryGoogleVision(imageData: string) {
     IsErroredOnProcessing: false,
     ProcessingTimeInMilliseconds: '0',
     SearchablePDFURL: '',
-    ocrMethod: 'google_vision_spatial'
+    ocrMethod: 'google_vision_spatial',
+    // Temporary diagnostic (2026-12-06): raw word boxes + how they got grouped, to
+    // investigate why the Y-tolerance grouping misaligns rows on some table-layout
+    // receipts. Only included when explicitly requested - the app never reads this.
+    ...(debug ? {
+      debugLines: lines.map(line => line.map(w => ({ text: w.text, x: Math.round(w.x), y: Math.round(w.y) }))),
+    } : {})
   };
 }
 
@@ -151,7 +157,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   }
 
   try {
-    const { imageData } = req.body;
+    const { imageData, debug } = req.body;
 
     if (!imageData) {
       return res.status(400).json({ error: 'No image data provided' });
@@ -163,7 +169,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     // Try Google Vision first
     try {
       console.log('Attempting Google Vision OCR...');
-      result = await tryGoogleVision(imageData);
+      result = await tryGoogleVision(imageData, debug === true);
       ocrMethod = 'google_vision';
       console.log('Google Vision succeeded');
     } catch (visionError) {
