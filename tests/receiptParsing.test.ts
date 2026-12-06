@@ -82,6 +82,13 @@ describe('parseReceiptMetadata', () => {
     expect(metadata.total).toBe(18);
   });
 
+  it('recognizes "Amount due" and "Amt Payable" as grand-total synonyms', () => {
+    // Confirmed across two independent real receipts (2026-12-06): Merci Marcel uses
+    // "Amount due", HOME Singapore uses "Amt Payable" - neither ever prints "Total".
+    expect(parseReceiptMetadata('Amount due SGD 300.35').total).toBe(300.35);
+    expect(parseReceiptMetadata('Amt Payable : SGD 227.81').total).toBe(227.81);
+  });
+
   it('prefers the total printed after its label over an unrelated charge line printed before it', () => {
     // Regression guard for a bug introduced and caught in the same review pass: searching
     // backward before forward grabbed the GST line (right before "TOTAL") instead of the

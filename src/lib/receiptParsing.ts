@@ -180,7 +180,12 @@ export const parseReceiptMetadata = (text: string): ReceiptMetadata => {
     const isSubtotal = /sub\s*-?\s*total/.test(lower);
     // Exclude "Total Qty" / "Total Items" etc - a count, not a currency total.
     const isNonCurrencyTotal = /total\s*(qty|quantity|items?|pax|count)\b/.test(lower);
-    if (/\btotal\b/.test(lower) && !isSubtotal && !isNonCurrencyTotal) {
+    const hasTotalKeyword = /\btotal\b/.test(lower) && !isSubtotal && !isNonCurrencyTotal;
+    // Synonyms seen on real receipts that never use the word "total" at all for the grand
+    // total line - "Amount due" (Merci Marcel) and "Amt Payable" (HOME Singapore) are both
+    // confirmed across independent, unrelated receipts, not a one-off guess.
+    const hasTotalSynonym = /\bamount\s*due\b|\bamt\s*payable\b|\bbalance\s*due\b/.test(lower);
+    if (hasTotalKeyword || hasTotalSynonym) {
       const price = findPriceNearLine(index);
       if (price !== undefined) {
         // Prefer the largest "total"-labeled value found - the grand total tends to be
